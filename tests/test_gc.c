@@ -1,5 +1,9 @@
 #include "check.h"
 #include "gc.h"
+#include "symbol.h"
+#include "vector.h"
+
+#include <string.h>
 
 /* Builds the list (n-1 ... 1 0). */
 static bool make_list(scheme_gc *gc, intptr_t n, scheme_value *out)
@@ -63,8 +67,8 @@ static void test_pairs(void)
     CHECK_EQ_INT(scheme_fixnum_value(scheme_car(p)), 1);
     CHECK_EQ_INT(scheme_char_value(scheme_cdr(p)), 'a');
 
-    scheme_set_car(p, scheme_true());
-    scheme_set_cdr(p, scheme_empty_list());
+    scheme_set_car(gc, p, scheme_true());
+    scheme_set_cdr(gc, p, scheme_empty_list());
     CHECK(scheme_is_eq(scheme_car(p), scheme_true()));
     CHECK(scheme_is_empty_list(scheme_cdr(p)));
 
@@ -168,8 +172,8 @@ static void test_cycles(void)
     CHECK(scheme_make_pair(gc, scheme_make_fixnum(1), scheme_empty_list(),
                            &a));
     CHECK(scheme_make_pair(gc, scheme_make_fixnum(2), a, &b));
-    scheme_set_cdr(a, b);
-    scheme_set_car(a, a);
+    scheme_set_cdr(gc, a, b);
+    scheme_set_car(gc, a, a);
 
     scheme_gc_collect(gc);
     CHECK_EQ_INT(scheme_gc_object_count(gc), 2);
@@ -323,6 +327,175 @@ static void test_pool_blocks(void)
     scheme_gc_free(gc);
 }
 
+static void make_garbage(scheme_gc *gc, int n)
+{
+    scheme_value garbage;
+    for (int i = 0; i < n; i++)
+        CHECK(scheme_make_pair(gc, scheme_true(), scheme_true(), &garbage));
+}
+
+static void test_minor_collection(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value old = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, old);
+    CHECK(make_list(gc, 100, &old));
+    scheme__gc_collect_minor(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 100);
+
+    /* Old garbage waits for a major collection, young garbage does not. */
+    old = scheme_cdr(old);
+    make_garbage(gc, 50);
+    scheme__gc_collect_minor(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 100);
+    CHECK(is_list_intact(old, 99));
+
+    /* Slots of young garbage are used again without a major collection. */
+    make_garbage(gc, 3000);
+    scheme__gc_collect_minor(gc);
+    size_t before = scheme__gc_pool_bytes(gc);
+    for (int i = 0; i < 10; i++) {
+        make_garbage(gc, 3000);
+        scheme__gc_collect_minor(gc);
+    }
+    CHECK_EQ_INT(scheme__gc_pool_bytes(gc), before);
+
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 99);
+    CHECK(is_list_intact(old, 99));
+
+    SCHEME_GC_UNPROTECT(gc, old);
+    scheme_gc_free(gc);
+}
+
+static void test_write_barrier(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    /* Both a small and a large vector, inside and outside the pools. */
+    scheme_value old[4];
+    old[0] = old[1] = old[2] = old[3] = scheme_false();
+    SCHEME_GC_PROTECT_ARRAY(gc, old);
+    CHECK(scheme_make_pair(gc, scheme_false(), scheme_false(), &old[0]));
+    CHECK(scheme_make_pair(gc, scheme_false(), scheme_false(), &old[1]));
+    CHECK(scheme_make_vector(gc, 3, scheme_false(), &old[2]));
+    CHECK(scheme_make_vector(gc, 100, scheme_false(), &old[3]));
+    scheme_gc_collect(gc);
+
+    /* Young values stored into old objects survive minor collections. */
+    scheme_value young = scheme_empty_list();
+    CHECK(make_list(gc, 10, &young));
+    scheme_set_car(gc, old[0], young);
+    CHECK(make_list(gc, 20, &young));
+    scheme_set_cdr(gc, old[1], young);
+    CHECK(make_list(gc, 30, &young));
+    scheme_vector_set(gc, old[2], 1, young);
+    CHECK(make_list(gc, 40, &young));
+    scheme_vector_set(gc, old[3], 99, young);
+    CHECK(scheme__gc_check_barriers(gc));
+    scheme__gc_collect_minor(gc);
+    make_garbage(gc, 1000);
+    scheme__gc_collect_minor(gc);
+    CHECK(is_list_intact(scheme_car(old[0]), 10));
+    CHECK(is_list_intact(scheme_cdr(old[1]), 20));
+    CHECK(is_list_intact(scheme_vector_ref(old[2], 1), 30));
+    CHECK(is_list_intact(scheme_vector_ref(old[3], 99), 40));
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 4 + 100);
+
+    /* A store without the barrier is noticed. */
+    CHECK(make_list(gc, 5, &young));
+    scheme__pair_of(old[0])->car = young;
+    CHECK(!scheme__gc_check_barriers(gc));
+    scheme__gc_write_barrier(gc, scheme__object_of(old[0]), young);
+    CHECK(scheme__gc_check_barriers(gc));
+    scheme__gc_collect_minor(gc);
+    CHECK(is_list_intact(scheme_car(old[0]), 5));
+
+    /* Storing old values needs no remembering. */
+    scheme_set_car(gc, old[1], old[0]);
+    scheme__gc_collect_minor(gc);
+    CHECK(scheme_is_eq(scheme_car(old[1]), old[0]));
+
+    SCHEME_GC_UNPROTECT(gc, old);
+    scheme_gc_free(gc);
+}
+
+static bool intern(scheme_gc *gc, const char *name, scheme_value *out)
+{
+    return scheme_intern_utf8(gc, (const uint8_t *)name, strlen(name), out);
+}
+
+static void test_symbols_by_generation(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value sym, again;
+    CHECK(intern(gc, "old", &sym));
+    SCHEME_GC_PROTECT(gc, sym);
+    scheme__gc_collect_minor(gc);
+    SCHEME_GC_UNPROTECT(gc, sym);
+
+    /* An unreachable old symbol stays interned until a major collection. */
+    CHECK(intern(gc, "young", &again));
+    scheme__gc_collect_minor(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 1);
+    CHECK(intern(gc, "old", &again));
+    CHECK(scheme_is_eq(again, sym));
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+    scheme_gc_free(gc);
+}
+
+static void test_nursery_adapts(void)
+{
+    enum { BASE = 64 * 1024 };
+    scheme_gc *gc = scheme_gc_new();
+    scheme__gc_set_nursery_size(gc, BASE);
+    scheme_value kept = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, kept);
+
+    /* A growing list survives every collection, so the nursery grows. */
+    CHECK(make_list(gc, 50000, &kept));
+    CHECK(is_list_intact(kept, 50000));
+    CHECK(scheme__gc_nursery_size(gc) == BASE * 8);
+
+    /* Garbage lets it shrink back, though no further. */
+    make_garbage(gc, 100000);
+    CHECK(scheme__gc_nursery_size(gc) == BASE);
+    CHECK(is_list_intact(kept, 50000));
+
+    SCHEME_GC_UNPROTECT(gc, kept);
+    scheme_gc_free(gc);
+}
+
+static void test_minor_mark_stack_overflow(void)
+{
+    static const size_t limits[] = { 0, 1, 2, 7 };
+    for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); i++) {
+        scheme_gc *gc = scheme_gc_new();
+        scheme_value old = scheme_empty_list();
+        scheme_value young = scheme_empty_list();
+        SCHEME_GC_PROTECT(gc, old);
+        SCHEME_GC_PROTECT(gc, young);
+        CHECK(scheme_make_pair(gc, scheme_false(), scheme_false(), &old));
+        scheme_gc_collect(gc);
+
+        scheme_value tree = scheme_empty_list();
+        CHECK(make_deep_tree(gc, 1000, &tree));
+        scheme_set_car(gc, old, tree);
+        CHECK(make_list(gc, 1000, &young));
+        make_garbage(gc, 500);
+
+        scheme__gc_set_mark_stack_limit(gc, limits[i]);
+        scheme__gc_collect_minor(gc);
+        CHECK_EQ_INT(scheme_gc_object_count(gc), 2001);
+        CHECK(is_deep_tree_intact(scheme_car(old), 1000));
+        CHECK(is_list_intact(young, 1000));
+
+        SCHEME_GC_UNPROTECT(gc, young);
+        SCHEME_GC_UNPROTECT(gc, old);
+        scheme_gc_free(gc);
+    }
+}
+
 int main(void)
 {
     test_empty();
@@ -336,5 +509,10 @@ int main(void)
     test_deep_nesting();
     test_mark_stack_overflow();
     test_pool_blocks();
+    test_minor_collection();
+    test_write_barrier();
+    test_symbols_by_generation();
+    test_nursery_adapts();
+    test_minor_mark_stack_overflow();
     return CHECK_DONE();
 }

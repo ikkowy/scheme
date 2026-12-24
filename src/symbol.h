@@ -62,7 +62,11 @@ static inline bool scheme_is_symbol(scheme_value v)
  */
 const uint8_t *scheme_symbol_name_utf8(scheme_value symbol, size_t *len);
 
-/** Removes unmarked symbols; called by the collector before sweeping. */
-void scheme__symbol_table_remove_unmarked(scheme__symbol_table *table);
+/**
+ * Removes unmarked symbols, except old ones if spare_old; called by the
+ * collector before sweeping.
+ */
+void scheme__symbol_table_remove_unmarked(scheme__symbol_table *table,
+                                          bool spare_old);
 
 #endif

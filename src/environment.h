@@ -55,6 +55,10 @@ static inline scheme__environment *scheme__environment_of(scheme_value v)
     return (scheme__environment *)scheme__object_of(v);
 }
 
+/** Stores value in a cell, as every store into a cell must happen. */
+void scheme__environment_set_cell(scheme_gc *gc, scheme_value cell,
+                                  scheme_value value);
+
 /** The cell of a variable if there is one, bound or not. */
 bool scheme__environment_find(scheme_value env, scheme_value symbol,
                               scheme_value *out);

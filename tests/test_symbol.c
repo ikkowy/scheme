@@ -218,7 +218,7 @@ static void test_removal_keeps_entries_findable(void)
             insert_probing(&table, pool[i]);
         }
 
-        scheme__symbol_table_remove_unmarked(&table);
+        scheme__symbol_table_remove_unmarked(&table, false);
         CHECK_EQ_INT(table.count, marked);
         for (size_t i = 0; i < n; i++)
             CHECK(is_findable(&table, pool[i]) == pool[i]->header.marked);

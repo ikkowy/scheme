@@ -28,7 +28,7 @@ PRIMITIVE(p_make_record_type)
         return SCHEME_ERROR_OUT_OF_MEMORY;
     scheme_value l = args[1];
     for (size_t k = 0; k < n; k++, l = scheme_cdr(l))
-        scheme_vector_set(fields, k, scheme_car(l));
+        scheme_vector_set(scheme__vm_gc(vm), fields, k, scheme_car(l));
     return scheme_make_record_type(gc, args[0], fields, result)
                ? SCHEME_OK
                : SCHEME_ERROR_OUT_OF_MEMORY;
@@ -96,6 +96,8 @@ PRIMITIVE(p_record_set)
     scheme_status s = field_of(vm, args, &k);
     if (s == SCHEME_OK) {
         scheme__record_of(args[0])->fields[k] = args[2];
+        scheme__gc_write_barrier(scheme__vm_gc(vm), scheme__object_of(args[0]),
+                                 args[2]);
         *result = scheme_unspecified();
     }
     return s;

@@ -1680,6 +1680,38 @@ static void test_inline(void)
 }
 
 /* A lambda expression called in place shares the frame of its caller. */
+/* Young values stored into objects that collections have made old. */
+static void test_old_objects(void)
+{
+    EVAL("(define (churn k)"
+         "  (if (> k 0) (begin (make-string 100) (churn (- k 1)))))"
+         "(define gv (make-vector 3 #f))"
+         "(define gw (make-vector 2 #f))"
+         "(define gx (make-vector 2 #f))"
+         "(define gl (list 1 2 3))"
+         "(define-record-type point (make-point x) point?"
+         "  (x point-x set-point-x!))"
+         "(define gp (make-point #f))"
+         "(define counter"
+         "  (let ((n '())) (lambda (x) (set! n (cons x n)) n)))"
+         "(define gs #f)"
+         "(churn 20000)"
+         "(vector-set! gv 0 (list 'a 'b))"
+         "(vector-copy! gx 0 (vector (list 'c) (list 'd)))"
+         "(vector-fill! gw (list 'e))"
+         "(set-car! gl (vector 'f))"
+         "(set-cdr! (cdr gl) (list 'g))"
+         "(list-set! gl 1 (list 'h))"
+         "(set-point-x! gp (string #\\i))"
+         "(counter (list 'j))"
+         "(set! gs (list 'k))"
+         "(define gt (list 'l))"
+         "(churn 20000)"
+         "(list gv gw gx gl (point-x gp) (counter 'm) gs gt)",
+         "(#((a b) #f #f) #((e) (e)) #((c) (d)) (#(f) (h) g) \"i\" (m (j))"
+         " (k) (l))");
+}
+
 static void test_let_frames(void)
 {
     EVAL("(let loop ((i 0) (fs '()))"
@@ -1802,7 +1834,7 @@ int main(void)
 {
     gc = scheme_gc_new();
     /* Frequent collections find values that lack a root. */
-    scheme__gc_set_min_threshold(gc, 256 * 1024);
+    scheme__gc_set_nursery_size(gc, 256 * 1024);
     ports[0] = ports[1] = scheme_false();
     SCHEME_GC_PROTECT_ARRAY(gc, ports);
     scheme_value in;
@@ -1854,6 +1886,7 @@ int main(void)
     test_deep_requirements();
     test_inline();
     test_let_frames();
+    test_old_objects();
     test_garbage();
     test_redefinition();
     test_apply_from_c();

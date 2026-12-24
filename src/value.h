@@ -113,10 +113,13 @@ typedef enum {
 
 /* Header of every heap object. */
 typedef struct scheme__object {
-    struct scheme__object *next;    /* list of all objects */
+    struct scheme__object *next;    /* list of the objects of a generation */
     uint8_t type;                   /* scheme_type */
     bool marked;
     bool immutable;
+    bool old;                       /* survived a collection */
+    bool remembered;                /* may refer to young objects */
+    int8_t pool;                    /* size class of its slot, or -1 */
 } scheme__object;
 
 typedef struct {
@@ -156,6 +159,21 @@ static inline scheme__object *scheme__object_of(scheme_value v)
 static inline scheme_value scheme__value_of(const scheme__object *obj)
 {
     return (uintptr_t)obj;
+}
+
+typedef struct scheme_gc scheme_gc;
+
+/** Records that the old object obj may now refer to young objects. */
+void scheme__gc_remember(scheme_gc *gc, scheme__object *obj);
+
+/** Must follow every store of v into a field of obj after its creation. */
+static inline void scheme__gc_write_barrier(scheme_gc *gc,
+                                            scheme__object *obj,
+                                            scheme_value v)
+{
+    if (obj->old && !obj->remembered && scheme__is_object(v)
+        && !scheme__object_of(v)->old)
+        scheme__gc_remember(gc, obj);
 }
 
 /** Corresponds to eq? in Scheme. */
@@ -354,17 +372,21 @@ static inline scheme_value scheme_cdr(scheme_value pair)
 }
 
 /** pair must not be immutable. */
-static inline void scheme_set_car(scheme_value pair, scheme_value v)
+static inline void scheme_set_car(scheme_gc *gc, scheme_value pair,
+                                  scheme_value v)
 {
     assert(!scheme_is_immutable(pair));
     scheme__pair_of(pair)->car = v;
+    scheme__gc_write_barrier(gc, scheme__object_of(pair), v);
 }
 
 /** pair must not be immutable. */
-static inline void scheme_set_cdr(scheme_value pair, scheme_value v)
+static inline void scheme_set_cdr(scheme_gc *gc, scheme_value pair,
+                                  scheme_value v)
 {
     assert(!scheme_is_immutable(pair));
     scheme__pair_of(pair)->cdr = v;
+    scheme__gc_write_barrier(gc, scheme__object_of(pair), v);
 }
 
 #endif

@@ -1364,7 +1364,7 @@ static scheme_status qq_step(quasi *q, qq_task t)
             if (!scheme_make_vector(c->gc, n, scheme_false(), &form))
                 return SCHEME_ERROR_OUT_OF_MEMORY;
             for (size_t k = 0; k < n; k++, list = scheme_cdr(list))
-                scheme_vector_set(form, k, scheme_car(list));
+                scheme_vector_set(c->gc, form, k, scheme_car(list));
             s = keep(c, form);
             if (s == SCHEME_OK)
                 s = qq_quote(q, form, &form);
@@ -1745,9 +1745,9 @@ static scheme_status register_library(compiler *c, scheme_value name,
     scheme_value record, cell, list;
     if (!scheme_make_vector(c->gc, LIB_SIZE, scheme_false(), &record))
         return SCHEME_ERROR_OUT_OF_MEMORY;
-    scheme_vector_set(record, LIB_NAME, name);
-    scheme_vector_set(record, LIB_ENV, env);
-    scheme_vector_set(record, LIB_EXPORTS, scheme_empty_list());
+    scheme_vector_set(c->gc, record, LIB_NAME, name);
+    scheme_vector_set(c->gc, record, LIB_ENV, env);
+    scheme_vector_set(c->gc, record, LIB_EXPORTS, scheme_empty_list());
     scheme_status s = keep(c, record);
     if (s == SCHEME_OK
         && !scheme__environment_cell(c->gc, c->system,
@@ -1756,7 +1756,7 @@ static scheme_status register_library(compiler *c, scheme_value name,
     if (s == SCHEME_OK)
         s = kcons(c, record, registry(c), &list);
     if (s == SCHEME_OK) {
-        scheme__cell_of(cell)->value = list;
+        scheme__environment_set_cell(c->gc, cell, list);
         *out = record;
     }
     return s;
@@ -2220,6 +2220,7 @@ static scheme_status parse_define_library(compiler *c, const parse_task *t)
     if (!scheme_make_environment(c->gc, &env))
         return SCHEME_ERROR_OUT_OF_MEMORY;
     scheme__environment_of(env)->system = c->system;
+    scheme__gc_write_barrier(c->gc, scheme__object_of(env), c->system);
     s = keep(c, env);
     if (s == SCHEME_OK)
         s = register_library(c, name, env, &record);
@@ -2265,7 +2266,7 @@ static scheme_status add_exports(compiler *c, scheme_value record,
         if (s != SCHEME_OK)
             return s;
     }
-    scheme_vector_set(record, LIB_EXPORTS, exports);
+    scheme_vector_set(c->gc, record, LIB_EXPORTS, exports);
     return SCHEME_OK;
 }
 
@@ -2283,7 +2284,7 @@ static scheme_status finish_library(compiler *c, const parse_task *t)
             return syntax_error(c, "exported identifier is not defined",
                                 internal, t->position);
     }
-    scheme_vector_set(record, LIB_LOADED, scheme_true());
+    scheme_vector_set(c->gc, record, LIB_LOADED, scheme_true());
     *t->dest = unspecified_node(c, t->position);
     return *t->dest != NULL ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
@@ -2473,7 +2474,7 @@ static scheme_status parse_global_syntax(compiler *c, const parse_task *t)
         return s;
     if (!scheme__environment_own_cell(c->gc, t->scope->env, symbol, &cell))
         return SCHEME_ERROR_OUT_OF_MEMORY;
-    scheme__cell_of(cell)->value = macro;
+    scheme__environment_set_cell(c->gc, cell, macro);
     node *n = new_node(c, NODE_CONST, t->position, 0);
     if (n == NULL)
         return SCHEME_ERROR_OUT_OF_MEMORY;
@@ -3581,7 +3582,7 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env,
     if (s != SCHEME_OK && scheme__environment_find(
                               c.system, c.symbols[SYM_LIBRARIES],
                               &registry_cell))
-        scheme__cell_of(registry_cell)->value = libraries;
+        scheme__environment_set_cell(c.gc, registry_cell, libraries);
 
     while (c.builder_count > 0)
         drop_builder(&c);

@@ -637,7 +637,7 @@ static scheme_status inline_other(scheme_vm *vm, size_t a, scheme__opcode op)
     case SCHEME__OP_VECTOR_SET:
         if (!is_vector_index(x, args[1], &k) || scheme_is_immutable(x))
             return call_global(vm, a, argc);
-        scheme_vector_set(x, k, args[2]);
+        scheme_vector_set(vm->gc, x, k, args[2]);
         result = scheme_unspecified();
         break;
     default:
@@ -721,6 +721,12 @@ static const scheme__code *simple_entry(const scheme_vm *vm, size_t base,
         LOAD();                                                            \
     } while (0)
 
+static void set_cell(scheme_vm *vm, scheme__cell *cell, scheme_value v)
+{
+    cell->value = v;
+    scheme__gc_write_barrier(vm->gc, &cell->header, v);
+}
+
 static scheme_status run(scheme_vm *vm, scheme_value *result)
 {
     const scheme__code *code;
@@ -792,6 +798,8 @@ static scheme_status run(scheme_vm *vm, scheme_value *result)
         }
         case SCHEME__OP_SET_BOX:
             scheme__box_of(stack[sp - 2])->value = stack[sp - 1];
+            scheme__gc_write_barrier(vm->gc, scheme__object_of(stack[sp - 2]),
+                                     stack[sp - 1]);
             sp -= 2;
             break;
         case SCHEME__OP_GLOBAL: {
@@ -807,11 +815,11 @@ static scheme_status run(scheme_vm *vm, scheme_value *result)
             if (scheme__is_unassigned(cell->value))
                 OUTCALL(raise_with(vm, "unbound variable", cell->name));
             else
-                cell->value = stack[--sp];
+                set_cell(vm, cell, stack[--sp]);
             break;
         }
         case SCHEME__OP_DEFINE_GLOBAL:
-            scheme__cell_of(consts[a])->value = stack[--sp];
+            set_cell(vm, scheme__cell_of(consts[a]), stack[--sp]);
             break;
         case SCHEME__OP_POP:
             sp--;
@@ -967,7 +975,7 @@ static scheme_status run(scheme_vm *vm, scheme_value *result)
             scheme_value v = stack[sp - 3];
             if (is_vector_index(v, stack[sp - 2], &k)
                 && !scheme_is_immutable(v)) {
-                scheme_vector_set(v, k, stack[sp - 1]);
+                scheme_vector_set(vm->gc, v, k, stack[sp - 1]);
                 sp -= 2;
                 stack[sp - 1] = scheme_unspecified();
                 break;

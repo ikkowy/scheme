@@ -439,7 +439,7 @@ static scheme_status append(reader *r, scheme_value datum,
     if (scheme_is_empty_list(v[HEAD]))
         v[HEAD] = pair;
     else
-        scheme_set_cdr(v[TAIL], pair);
+        scheme_set_cdr(r->gc, v[TAIL], pair);
     v[TAIL] = pair;
     return record(r, car_key(pair), position);
 }
@@ -472,7 +472,7 @@ static scheme_status close_frame(reader *r, const scheme_token *tok,
             return SCHEME_ERROR_OUT_OF_MEMORY;
         head = top_values(r)[HEAD];
         for (size_t i = 0; i < n; i++, head = scheme_cdr(head))
-            scheme_vector_set(datum, i, scheme_car(head));
+            scheme_vector_set(r->gc, datum, i, scheme_car(head));
     } else if (f->kind == FRAME_BYTEVECTOR) {
         if (!scheme_make_bytevector(r->gc, n, 0, &datum))
             return SCHEME_ERROR_OUT_OF_MEMORY;
@@ -530,7 +530,7 @@ static scheme_status deliver(reader *r, scheme_value datum,
         case FRAME_VECTOR:
         case FRAME_BYTEVECTOR:
             if (f->dot == DOT_EXPECT_DATUM) {
-                scheme_set_cdr(v[TAIL], datum);
+                scheme_set_cdr(r->gc, v[TAIL], datum);
                 f->dot = DOT_EXPECT_CLOSE;
                 return SCHEME_OK;
             }

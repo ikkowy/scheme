@@ -156,11 +156,11 @@ scheme_status scheme__syntax_to_datum(scheme_gc *gc, scheme__rooted *keep,
             else if (is_compound(e) && idmap_get(copies, e, &c))
                 e = c;
             if (!scheme_is_pair(v))
-                scheme_vector_set(copy, i, e);
+                scheme_vector_set(gc, copy, i, e);
             else if (i == 0)
-                scheme_set_car(copy, e);
+                scheme_set_car(gc, copy, e);
             else
-                scheme_set_cdr(copy, e);
+                scheme_set_cdr(gc, copy, e);
         }
     }
     if (ok) {
@@ -872,7 +872,7 @@ static scheme_status build_step(builder *b, const build_task *t)
             return SCHEME_ERROR_OUT_OF_MEMORY;
         list = b->values->root.values[b->values->root.count - 1];
         for (size_t k = 0; k < n; k++, list = scheme_cdr(list))
-            scheme_vector_set(v, k, scheme_car(list));
+            scheme_vector_set(e->gc, v, k, scheme_car(list));
         b->values->root.values[b->values->root.count - 1] = v;
         return SCHEME_OK;
     }

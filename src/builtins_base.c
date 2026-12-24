@@ -228,7 +228,7 @@ PRIMITIVE(p_set_car)
     if (s == SCHEME_OK)
         s = scheme__mutable(vm, args[0], 0);
     if (s == SCHEME_OK)
-        scheme_set_car(args[0], args[1]);
+        scheme_set_car(scheme__vm_gc(vm), args[0], args[1]);
     return s;
 }
 
@@ -238,7 +238,7 @@ PRIMITIVE(p_set_cdr)
     if (s == SCHEME_OK)
         s = scheme__mutable(vm, args[0], 0);
     if (s == SCHEME_OK)
-        scheme_set_cdr(args[0], args[1]);
+        scheme_set_cdr(scheme__vm_gc(vm), args[0], args[1]);
     return s;
 }
 
@@ -315,7 +315,7 @@ static scheme_status copy_list(scheme_gc *gc, scheme_value list,
         if (scheme_is_empty_list(head))
             head = pair;
         else
-            scheme_set_cdr(last, pair);
+            scheme_set_cdr(gc, last, pair);
         last = pair;
     }
     if (s == SCHEME_OK) {
@@ -323,7 +323,7 @@ static scheme_status copy_list(scheme_gc *gc, scheme_value list,
         if (scheme_is_empty_list(head))
             head = end;
         else
-            scheme_set_cdr(last, end);
+            scheme_set_cdr(gc, last, end);
         *out = head;
     }
     SCHEME_GC_UNPROTECT(gc, head);
@@ -418,7 +418,7 @@ PRIMITIVE(p_list_set)
     if (s == SCHEME_OK)
         s = scheme__mutable(vm, l, 0);
     if (s == SCHEME_OK)
-        scheme_set_car(l, args[2]);
+        scheme_set_car(scheme__vm_gc(vm), l, args[2]);
     return s;
 }
 

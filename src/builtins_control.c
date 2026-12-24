@@ -300,6 +300,8 @@ PRIMITIVE(p_make_environment)
     if (!scheme_make_environment(scheme__vm_gc(vm), result))
         return SCHEME_ERROR_OUT_OF_MEMORY;
     scheme__environment_of(*result)->system = system;
+    scheme__gc_write_barrier(scheme__vm_gc(vm), scheme__object_of(*result),
+                             system);
     return SCHEME_OK;
 }
 

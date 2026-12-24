@@ -30,8 +30,8 @@ static void test_set(void)
     scheme_gc *gc = scheme_gc_new();
     scheme_value v = scheme_false();
     CHECK(scheme_make_vector(gc, 4, scheme_false(), &v));
-    scheme_vector_set(v, 0, scheme_make_char('a'));
-    scheme_vector_set(v, 3, scheme_empty_list());
+    scheme_vector_set(gc, v, 0, scheme_make_char('a'));
+    scheme_vector_set(gc, v, 3, scheme_empty_list());
     CHECK_EQ_INT(scheme_char_value(scheme_vector_ref(v, 0)), 'a');
     CHECK(scheme_is_false(scheme_vector_ref(v, 1)));
     CHECK(scheme_is_false(scheme_vector_ref(v, 2)));
@@ -52,7 +52,7 @@ static void test_elements_are_reachable(void)
     for (size_t k = 0; k < 100; k += 2) {
         scheme_value s = scheme_false();
         CHECK(scheme_make_string(gc, k, 'x', &s));
-        scheme_vector_set(v, k, s);
+        scheme_vector_set(gc, v, k, s);
     }
     scheme_value garbage = scheme_false();
     CHECK(scheme_make_string(gc, 5, 'g', &garbage));
@@ -115,7 +115,7 @@ static void test_wide_vector_with_small_mark_stack(void)
             scheme_value p = scheme_false();
             CHECK(scheme_make_pair(gc, scheme_make_fixnum((intptr_t)k),
                                    scheme_empty_list(), &p));
-            scheme_vector_set(v, k, p);
+            scheme_vector_set(gc, v, k, p);
         }
         scheme__gc_set_mark_stack_limit(gc, limits[i]);
         scheme_gc_collect(gc);

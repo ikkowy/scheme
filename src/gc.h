@@ -5,6 +5,11 @@
  * collection, which frees every object not reachable from a root. A C
  * variable that holds a value across an allocation must therefore be
  * registered as a root with SCHEME_GC_PROTECT.
+ *
+ * Objects never move. Those that survive a collection become old, and most
+ * collections look at young objects only. Every store into a field of an
+ * existing object must therefore be followed by scheme__gc_write_barrier(),
+ * which the setters such as scheme_set_car() do themselves.
  */
 
 #ifndef SCHEME_GC_H
@@ -52,7 +57,17 @@ scheme_gc *scheme_gc_new(void);
 /** Frees the heap together with all objects in it. */
 void scheme_gc_free(scheme_gc *gc);
 
+/** Collects all objects, young and old. */
 void scheme_gc_collect(scheme_gc *gc);
+
+/** Collects young objects only, unless the write barrier failed. */
+void scheme__gc_collect_minor(scheme_gc *gc);
+
+/**
+ * Tells whether every old object that refers to a young one is remembered,
+ * as the write barrier ensures.
+ */
+bool scheme__gc_check_barriers(scheme_gc *gc);
 
 /**
  * Allocates an object of size bytes, starting with a scheme__object header,
@@ -62,6 +77,13 @@ void scheme_gc_collect(scheme_gc *gc);
  */
 scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
                                    size_t size);
+
+/**
+ * Like scheme_gc_allocate(), but returns NULL instead of collecting, so the
+ * caller need not protect its values. It may also fail for other reasons.
+ */
+scheme__object *scheme__gc_allocate_quick(scheme_gc *gc, scheme_type type,
+                                          size_t size);
 
 /**
  * Allocates a buffer owned by a heap object, such as the characters of a
@@ -93,10 +115,13 @@ size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
 void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit);
 
 /**
- * Sets how much may be allocated between collections at least; tests make
- * it small to collect often.
+ * Sets how much may be allocated between collections; tests make it small
+ * to collect often.
  */
-void scheme__gc_set_min_threshold(scheme_gc *gc, size_t bytes);
+void scheme__gc_set_nursery_size(scheme_gc *gc, size_t bytes);
+
+/** The size the nursery has grown or shrunk to. */
+size_t scheme__gc_nursery_size(const scheme_gc *gc);
 
 /** The memory of the blocks that hold small objects, used or free. */
 size_t scheme__gc_pool_bytes(const scheme_gc *gc);

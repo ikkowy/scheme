@@ -48,12 +48,13 @@ static inline scheme_value scheme_vector_ref(scheme_value vector, size_t k)
 }
 
 /** k must be less than the length. The vector must not be immutable. */
-static inline void scheme_vector_set(scheme_value vector, size_t k,
-                                     scheme_value v)
+static inline void scheme_vector_set(scheme_gc *gc, scheme_value vector,
+                                     size_t k, scheme_value v)
 {
     assert(!scheme_is_immutable(vector));
     assert(k < scheme_vector_length(vector));
     scheme__vector_of(vector)->elements[k] = v;
+    scheme__gc_write_barrier(gc, scheme__object_of(vector), v);
 }
 
 #endif

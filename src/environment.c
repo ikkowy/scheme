@@ -52,6 +52,7 @@ static bool new_cell(scheme_gc *gc, scheme_value env, scheme_value symbol,
     scheme_value v = scheme__value_of(&cell->header);
     if (!put(gc, environment_of(env)->cells, symbol, v))
         return false;
+    scheme__gc_write_barrier(gc, scheme__object_of(env), v);
     *out = v;
     return true;
 }
@@ -77,8 +78,18 @@ bool scheme__environment_link(scheme_gc *gc, scheme_value env,
             return false;
         scheme__gc_account(gc, idmap_memory_size(e->imported));
     }
-    return put(gc, e->cells, symbol, cell)
-           && put(gc, e->imported, symbol, cell);
+    if (!put(gc, e->cells, symbol, cell)
+        || !put(gc, e->imported, symbol, cell))
+        return false;
+    scheme__gc_write_barrier(gc, &e->header, cell);
+    return true;
+}
+
+void scheme__environment_set_cell(scheme_gc *gc, scheme_value cell,
+                                  scheme_value value)
+{
+    scheme__cell_of(cell)->value = value;
+    scheme__gc_write_barrier(gc, scheme__object_of(cell), value);
 }
 
 bool scheme__environment_is_imported(scheme_value env, scheme_value symbol)
@@ -115,7 +126,7 @@ bool scheme_environment_define(scheme_gc *gc, scheme_value env,
     bool ok = scheme__environment_cell(gc, env, symbol, &cell);
     SCHEME_GC_UNPROTECT(gc, value);
     if (ok)
-        scheme__cell_of(cell)->value = value;
+        scheme__environment_set_cell(gc, cell, value);
     return ok;
 }
 

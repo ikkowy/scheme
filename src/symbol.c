@@ -176,11 +176,17 @@ static void remove_slot(scheme__symbol_table *table, size_t i)
     table->count--;
 }
 
-void scheme__symbol_table_remove_unmarked(scheme__symbol_table *table)
+static bool is_dead(const scheme__symbol *sym, bool spare_old)
+{
+    return !sym->header.marked && !(spare_old && sym->header.old);
+}
+
+void scheme__symbol_table_remove_unmarked(scheme__symbol_table *table,
+                                          bool spare_old)
 {
     for (size_t i = 0; i < table->cap; i++) {
-        /* A removal may move another unmarked symbol into slot i. */
-        while (table->slots[i] != NULL && !table->slots[i]->header.marked)
+        /* A removal may move another dead symbol into slot i. */
+        while (table->slots[i] != NULL && is_dead(table->slots[i], spare_old))
             remove_slot(table, i);
     }
 }

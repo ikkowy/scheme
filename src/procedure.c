@@ -44,7 +44,7 @@ bool scheme__make_code(scheme_gc *gc, const scheme__code_template *t,
                             &constants))
         return false;
     for (size_t k = 0; k < t->constant_count; k++)
-        scheme_vector_set(constants, k, t->constants[k]);
+        scheme_vector_set(gc, constants, k, t->constants[k]);
 
     void *code, *lines;
     size_t code_size = t->length * sizeof(*t->code);
@@ -89,12 +89,17 @@ bool scheme__make_closure(scheme_gc *gc, scheme_value code, size_t count,
 {
     if (count > (SIZE_MAX - sizeof(scheme__closure)) / sizeof(scheme_value))
         return false;
-    SCHEME_GC_PROTECT(gc, code);
-    scheme__closure *c = (scheme__closure *)scheme_gc_allocate(
-        gc, SCHEME_TYPE_CLOSURE, sizeof(*c) + count * sizeof(scheme_value));
-    SCHEME_GC_UNPROTECT(gc, code);
-    if (c == NULL)
-        return false;
+    size_t size = sizeof(scheme__closure) + count * sizeof(scheme_value);
+    scheme__closure *c = (scheme__closure *)scheme__gc_allocate_quick(
+        gc, SCHEME_TYPE_CLOSURE, size);
+    if (c == NULL) {
+        SCHEME_GC_PROTECT(gc, code);
+        c = (scheme__closure *)scheme_gc_allocate(gc, SCHEME_TYPE_CLOSURE,
+                                                  size);
+        SCHEME_GC_UNPROTECT(gc, code);
+        if (c == NULL)
+            return false;
+    }
     c->code = code;
     c->count = count;
     for (size_t k = 0; k < count; k++)
@@ -130,12 +135,15 @@ bool scheme__make_continuation(scheme_gc *gc, const scheme_value *stack,
 
 bool scheme__make_box(scheme_gc *gc, scheme_value value, scheme_value *out)
 {
-    SCHEME_GC_PROTECT(gc, value);
-    scheme__box *b =
-        (scheme__box *)scheme_gc_allocate(gc, SCHEME_TYPE_BOX, sizeof(*b));
-    SCHEME_GC_UNPROTECT(gc, value);
-    if (b == NULL)
-        return false;
+    scheme__box *b = (scheme__box *)scheme__gc_allocate_quick(
+        gc, SCHEME_TYPE_BOX, sizeof(*b));
+    if (b == NULL) {
+        SCHEME_GC_PROTECT(gc, value);
+        b = (scheme__box *)scheme_gc_allocate(gc, SCHEME_TYPE_BOX, sizeof(*b));
+        SCHEME_GC_UNPROTECT(gc, value);
+        if (b == NULL)
+            return false;
+    }
     b->value = value;
     *out = scheme__value_of(&b->header);
     return true;

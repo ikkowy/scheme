@@ -43,7 +43,7 @@ static scheme_status vector_of(scheme_vm *vm, const scheme_value *values,
     if (!scheme_make_vector(scheme__vm_gc(vm), count, scheme_false(), &v))
         return SCHEME_ERROR_OUT_OF_MEMORY;
     for (size_t k = 0; k < count; k++)
-        scheme_vector_set(v, k, values[k]);
+        scheme_vector_set(scheme__vm_gc(vm), v, k, values[k]);
     *result = v;
     return SCHEME_OK;
 }
@@ -82,7 +82,7 @@ PRIMITIVE(p_vector_set)
     if (s == SCHEME_OK)
         s = scheme__element(vm, args, 1, scheme_vector_length(args[0]), &k);
     if (s == SCHEME_OK)
-        scheme_vector_set(args[0], k, args[2]);
+        scheme_vector_set(scheme__vm_gc(vm), args[0], k, args[2]);
     return s;
 }
 
@@ -110,7 +110,7 @@ PRIMITIVE(p_list_to_vector)
         return SCHEME_ERROR_OUT_OF_MEMORY;
     size_t k = 0;
     for (scheme_value l = args[0]; scheme_is_pair(l); l = scheme_cdr(l))
-        scheme_vector_set(v, k++, scheme_car(l));
+        scheme_vector_set(scheme__vm_gc(vm), v, k++, scheme_car(l));
     *result = v;
     return SCHEME_OK;
 }
@@ -156,7 +156,7 @@ PRIMITIVE(p_string_to_vector)
                             &v))
         return SCHEME_ERROR_OUT_OF_MEMORY;
     for (size_t k = start; k < end; k++)
-        scheme_vector_set(
+        scheme_vector_set(scheme__vm_gc(vm), 
             v, k - start, scheme_make_char(scheme_string_ref(args[0], k)));
     *result = v;
     return SCHEME_OK;
@@ -190,10 +190,14 @@ PRIMITIVE(p_vector_copy_x)
                           &start, &end);
     if (s == SCHEME_OK && end - start > scheme_vector_length(args[0]) - at)
         s = scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
-    if (s == SCHEME_OK && end > start)
-        memmove(&scheme__vector_of(args[0])->elements[at],
-                &scheme__vector_of(args[2])->elements[start],
+    if (s == SCHEME_OK && end > start) {
+        scheme_value *to = &scheme__vector_of(args[0])->elements[at];
+        memmove(to, &scheme__vector_of(args[2])->elements[start],
                 (end - start) * sizeof(scheme_value));
+        for (size_t k = 0; k < end - start; k++)
+            scheme__gc_write_barrier(scheme__vm_gc(vm),
+                                     scheme__object_of(args[0]), to[k]);
+    }
     return s;
 }
 
@@ -211,7 +215,8 @@ PRIMITIVE(p_vector_append)
     size_t i = 0;
     for (size_t k = 0; k < argc; k++) {
         for (size_t j = 0; j < scheme_vector_length(args[k]); j++)
-            scheme_vector_set(v, i++, scheme_vector_ref(args[k], j));
+            scheme_vector_set(scheme__vm_gc(vm), v, i++,
+                              scheme_vector_ref(args[k], j));
     }
     *result = v;
     return SCHEME_OK;
@@ -229,7 +234,7 @@ PRIMITIVE(p_vector_fill)
     if (s != SCHEME_OK)
         return s;
     for (size_t k = start; k < end; k++)
-        scheme_vector_set(args[0], k, args[1]);
+        scheme_vector_set(scheme__vm_gc(vm), args[0], k, args[1]);
     return SCHEME_OK;
 }
 
