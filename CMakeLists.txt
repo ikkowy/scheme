@@ -15,6 +15,7 @@ if(SCHEME_SANITIZE)
 endif()
 
 add_library(scheme_core STATIC
+    src/bigint_tommath.c
     src/bytevector.c
     src/chainbuf.c
     src/gc.c
@@ -26,7 +27,7 @@ add_library(scheme_core STATIC
     src/vector.c
 )
 target_include_directories(scheme_core PUBLIC src)
-target_link_libraries(scheme_core PRIVATE unistring)
+target_link_libraries(scheme_core PRIVATE tommath unistring)
 
 add_executable(scheme src/main.c src/lineedit_libedit.c)
 target_link_libraries(scheme PRIVATE scheme_core edit)
@@ -67,3 +68,7 @@ add_test(NAME vector COMMAND test_vector)
 add_executable(test_bytevector tests/test_bytevector.c)
 target_link_libraries(test_bytevector PRIVATE scheme_core)
 add_test(NAME bytevector COMMAND test_bytevector)
+
+add_executable(test_bigint tests/test_bigint.c)
+target_link_libraries(test_bigint PRIVATE scheme_core)
+add_test(NAME bigint COMMAND test_bigint)
