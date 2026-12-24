@@ -15,14 +15,23 @@
 /** A Unicode code point. */
 typedef uint32_t unicode_codepoint;
 
+/** Error results of unicode_decode_utf8(). */
+enum {
+    /** The bytes can never start a well-formed sequence. */
+    UNICODE_DECODE_INVALID = -1,
+    /** The bytes are a valid prefix; more input may complete them. */
+    UNICODE_DECODE_INCOMPLETE = -2
+};
+
 /**
  * Decodes the first character of a UTF-8 sequence.
  *
  * @param s    Input bytes.
- * @param len  Number of bytes available in @p s.
+ * @param len  Number of bytes available in @p s; 0 yields
+ *             ::UNICODE_DECODE_INCOMPLETE.
  * @param out  Receives the code point; left untouched on failure.
- * @return Number of bytes consumed (1-4), or -1 if @p s does not start with
- *         a complete, well-formed UTF-8 sequence.
+ * @return Number of bytes consumed (1-4), ::UNICODE_DECODE_INVALID or
+ *         ::UNICODE_DECODE_INCOMPLETE.
  */
 int unicode_decode_utf8(const uint8_t *s, size_t len, unicode_codepoint *out);
 

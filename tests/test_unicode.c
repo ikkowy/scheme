@@ -33,16 +33,38 @@ static void test_decode_valid(void)
 static void test_decode_invalid(void)
 {
     unicode_codepoint cp = 0x12345;
+    int invalid = UNICODE_DECODE_INVALID;
 
-    CHECK_EQ_INT(unicode_decode_utf8((const uint8_t *)"", 0, &cp), -1);
-    CHECK_EQ_INT(DECODE("\x80", &cp), -1);             /* stray continuation */
-    CHECK_EQ_INT(DECODE("\xC0\xAF", &cp), -1);         /* overlong '/' */
-    CHECK_EQ_INT(DECODE("\xE0\x80\xAF", &cp), -1);     /* overlong, 3 bytes */
-    CHECK_EQ_INT(DECODE("\xED\xA0\x80", &cp), -1);     /* surrogate */
-    CHECK_EQ_INT(DECODE("\xF4\x90\x80\x80", &cp), -1); /* U+110000 */
-    CHECK_EQ_INT(DECODE("\xC3", &cp), -1);             /* truncated */
-    CHECK_EQ_INT(DECODE("\xE2\x82", &cp), -1);         /* truncated */
-    CHECK_EQ_INT(DECODE("\xFF", &cp), -1);
+    CHECK_EQ_INT(DECODE("\x80", &cp), invalid);         /* stray continuation */
+    CHECK_EQ_INT(DECODE("\xC0\xAF", &cp), invalid);     /* overlong '/' */
+    CHECK_EQ_INT(DECODE("\xE0\x80\xAF", &cp), invalid); /* overlong, 3 bytes */
+    CHECK_EQ_INT(DECODE("\xED\xA0\x80", &cp), invalid); /* surrogate */
+    CHECK_EQ_INT(DECODE("\xF4\x90\x80\x80", &cp), invalid); /* U+110000 */
+    CHECK_EQ_INT(DECODE("\xC3\x41", &cp), invalid);     /* bad continuation */
+    CHECK_EQ_INT(DECODE("\xFF", &cp), invalid);
+
+    /* Prefixes that are already invalid, whatever follows. */
+    CHECK_EQ_INT(DECODE("\xC0", &cp), invalid);
+    CHECK_EQ_INT(DECODE("\xE0\x80", &cp), invalid);
+    CHECK_EQ_INT(DECODE("\xED\xA0", &cp), invalid);
+    CHECK_EQ_INT(DECODE("\xF4\x90", &cp), invalid);
+    CHECK_EQ_INT(DECODE("\xF5", &cp), invalid);
+    CHECK_EQ_INT(DECODE("\xF7", &cp), invalid);
+
+    CHECK_EQ_INT(cp, 0x12345);
+}
+
+static void test_decode_incomplete(void)
+{
+    unicode_codepoint cp = 0x12345;
+    int incomplete = UNICODE_DECODE_INCOMPLETE;
+
+    CHECK_EQ_INT(unicode_decode_utf8((const uint8_t *)"", 0, &cp), incomplete);
+    CHECK_EQ_INT(DECODE("\xC3", &cp), incomplete);
+    CHECK_EQ_INT(DECODE("\xE2", &cp), incomplete);
+    CHECK_EQ_INT(DECODE("\xE2\x82", &cp), incomplete);
+    CHECK_EQ_INT(DECODE("\xF0\x9F\x98", &cp), incomplete);
+    CHECK_EQ_INT(DECODE("\xF4\x8F\xBF", &cp), incomplete);
 
     CHECK_EQ_INT(cp, 0x12345);
 }
@@ -163,6 +185,7 @@ int main(void)
 {
     test_decode_valid();
     test_decode_invalid();
+    test_decode_incomplete();
     test_encode();
     test_is_valid_utf8();
     test_is_scalar();

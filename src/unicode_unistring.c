@@ -9,11 +9,18 @@
 int unicode_decode_utf8(const uint8_t *s, size_t len, unicode_codepoint *out)
 {
     if (len == 0)
-        return -1;
+        return UNICODE_DECODE_INCOMPLETE;
+    /* libunistring reports a lone F5-F7 as incomplete, but these bytes never
+     * occur in UTF-8. */
+    if (s[0] >= 0xF5)
+        return UNICODE_DECODE_INVALID;
+
     ucs4_t uc;
     int n = u8_mbtoucr(&uc, s, len);
+    if (n == -2)
+        return UNICODE_DECODE_INCOMPLETE;
     if (n < 0)
-        return -1;
+        return UNICODE_DECODE_INVALID;
     *out = uc;
     return n;
 }
