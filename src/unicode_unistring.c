@@ -1,0 +1,84 @@
+/* Implementation of the Unicode facade using GNU libunistring. */
+
+#include "unicode.h"
+
+#include <unicase.h>
+#include <unictype.h>
+#include <unistr.h>
+
+int unicode_decode_utf8(const uint8_t *s, size_t len, unicode_codepoint *out)
+{
+    if (len == 0)
+        return -1;
+    ucs4_t uc;
+    int n = u8_mbtoucr(&uc, s, len);
+    if (n < 0)
+        return -1;
+    *out = uc;
+    return n;
+}
+
+int unicode_encode_utf8(unicode_codepoint cp, uint8_t out[4])
+{
+    if (!unicode_is_scalar(cp))
+        return -1;
+    return u8_uctomb(out, cp, 4);
+}
+
+bool unicode_is_valid_utf8(const uint8_t *s, size_t len)
+{
+    return u8_check(s, len) == NULL;
+}
+
+bool unicode_is_scalar(unicode_codepoint cp)
+{
+    return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+}
+
+unicode_category unicode_get_category(unicode_codepoint cp)
+{
+    if (!unicode_is_scalar(cp))
+        return UNICODE_CN;
+
+    /* For a single character exactly one bit is set. */
+    switch (uc_general_category(cp).bitmask) {
+    case UC_CATEGORY_MASK_Lu: return UNICODE_LU;
+    case UC_CATEGORY_MASK_Ll: return UNICODE_LL;
+    case UC_CATEGORY_MASK_Lt: return UNICODE_LT;
+    case UC_CATEGORY_MASK_Lm: return UNICODE_LM;
+    case UC_CATEGORY_MASK_Lo: return UNICODE_LO;
+    case UC_CATEGORY_MASK_Mn: return UNICODE_MN;
+    case UC_CATEGORY_MASK_Mc: return UNICODE_MC;
+    case UC_CATEGORY_MASK_Me: return UNICODE_ME;
+    case UC_CATEGORY_MASK_Nd: return UNICODE_ND;
+    case UC_CATEGORY_MASK_Nl: return UNICODE_NL;
+    case UC_CATEGORY_MASK_No: return UNICODE_NO;
+    case UC_CATEGORY_MASK_Pc: return UNICODE_PC;
+    case UC_CATEGORY_MASK_Pd: return UNICODE_PD;
+    case UC_CATEGORY_MASK_Ps: return UNICODE_PS;
+    case UC_CATEGORY_MASK_Pe: return UNICODE_PE;
+    case UC_CATEGORY_MASK_Pi: return UNICODE_PI;
+    case UC_CATEGORY_MASK_Pf: return UNICODE_PF;
+    case UC_CATEGORY_MASK_Po: return UNICODE_PO;
+    case UC_CATEGORY_MASK_Sm: return UNICODE_SM;
+    case UC_CATEGORY_MASK_Sc: return UNICODE_SC;
+    case UC_CATEGORY_MASK_Sk: return UNICODE_SK;
+    case UC_CATEGORY_MASK_So: return UNICODE_SO;
+    case UC_CATEGORY_MASK_Zs: return UNICODE_ZS;
+    case UC_CATEGORY_MASK_Zl: return UNICODE_ZL;
+    case UC_CATEGORY_MASK_Zp: return UNICODE_ZP;
+    case UC_CATEGORY_MASK_Cc: return UNICODE_CC;
+    case UC_CATEGORY_MASK_Cf: return UNICODE_CF;
+    case UC_CATEGORY_MASK_Cs: return UNICODE_CS;
+    case UC_CATEGORY_MASK_Co: return UNICODE_CO;
+    default:                  return UNICODE_CN;
+    }
+}
+
+uint8_t *unicode_foldcase_utf8(const uint8_t *s, size_t len, size_t *out_len)
+{
+    if (!unicode_is_valid_utf8(s, len))
+        return NULL;
+    /* NULL language: no locale-specific rules such as Turkish dotless i. */
+    return u8_casefold(s, len, NULL, NULL, NULL, out_len);
+}

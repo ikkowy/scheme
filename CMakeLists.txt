@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.20)
+project(scheme C)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_compile_options(-Wall -Wextra -Wpedantic)
+
+option(SCHEME_SANITIZE "Build with ASan and UBSan" OFF)
+if(SCHEME_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(scheme_core STATIC src/unicode_unistring.c)
+target_include_directories(scheme_core PUBLIC src)
+target_link_libraries(scheme_core PRIVATE unistring)
+
+enable_testing()
+add_executable(test_unicode tests/test_unicode.c)
+target_link_libraries(test_unicode PRIVATE scheme_core)
+add_test(NAME unicode COMMAND test_unicode)

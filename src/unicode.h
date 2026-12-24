@@ -1,0 +1,78 @@
+/**
+ * @file
+ * Unicode facade.
+ *
+ * Hides the underlying Unicode library behind a small, stable interface.
+ * All text is UTF-8.
+ */
+
+#ifndef SCHEME_UNICODE_H
+#define SCHEME_UNICODE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/** A Unicode code point. */
+typedef uint32_t unicode_codepoint;
+
+/**
+ * Decodes the first character of a UTF-8 sequence.
+ *
+ * @param s    Input bytes.
+ * @param len  Number of bytes available in @p s.
+ * @param out  Receives the code point; left untouched on failure.
+ * @return Number of bytes consumed (1-4), or -1 if @p s does not start with
+ *         a complete, well-formed UTF-8 sequence.
+ */
+int unicode_decode_utf8(const uint8_t *s, size_t len, unicode_codepoint *out);
+
+/**
+ * Encodes a code point as UTF-8.
+ *
+ * @param cp   Code point to encode.
+ * @param out  Receives up to 4 bytes.
+ * @return Number of bytes written (1-4), or -1 if @p cp is not a scalar
+ *         value.
+ */
+int unicode_encode_utf8(unicode_codepoint cp, uint8_t out[4]);
+
+/** Checks whether @p s is entirely well-formed UTF-8. */
+bool unicode_is_valid_utf8(const uint8_t *s, size_t len);
+
+/** Checks for a scalar value: at most U+10FFFF and not a surrogate. */
+bool unicode_is_scalar(unicode_codepoint cp);
+
+/** Unicode General_Category values. */
+typedef enum {
+    UNICODE_LU, UNICODE_LL, UNICODE_LT, UNICODE_LM, UNICODE_LO,
+    UNICODE_MN, UNICODE_MC, UNICODE_ME,
+    UNICODE_ND, UNICODE_NL, UNICODE_NO,
+    UNICODE_PC, UNICODE_PD, UNICODE_PS, UNICODE_PE,
+    UNICODE_PI, UNICODE_PF, UNICODE_PO,
+    UNICODE_SM, UNICODE_SC, UNICODE_SK, UNICODE_SO,
+    UNICODE_ZS, UNICODE_ZL, UNICODE_ZP,
+    UNICODE_CC, UNICODE_CF, UNICODE_CS, UNICODE_CO, UNICODE_CN
+} unicode_category;
+
+/**
+ * Returns the General_Category of a code point.
+ *
+ * Non-scalar values yield ::UNICODE_CN.
+ */
+unicode_category unicode_get_category(unicode_codepoint cp);
+
+/**
+ * Applies full Unicode case folding to a UTF-8 string.
+ *
+ * No normalization is performed.
+ *
+ * @param s        UTF-8 input.
+ * @param len      Length of @p s in bytes.
+ * @param out_len  Receives the length of the result in bytes.
+ * @return A buffer to be released with free(), or NULL on invalid UTF-8 or
+ *         allocation failure. The result is not NUL-terminated.
+ */
+uint8_t *unicode_foldcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
+
+#endif
