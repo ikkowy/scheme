@@ -1,7 +1,9 @@
 #include "gc.h"
 
+#include "bytevector.h"
 #include "str.h"
 #include "symbol.h"
+#include "vector.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -38,6 +40,12 @@ static size_t object_size(const scheme__object *obj)
     }
     case SCHEME_TYPE_SYMBOL:
         return sizeof(scheme__symbol) + ((const scheme__symbol *)obj)->len;
+    case SCHEME_TYPE_VECTOR:
+        return sizeof(scheme__vector)
+               + ((const scheme__vector *)obj)->length * sizeof(scheme_value);
+    case SCHEME_TYPE_BYTEVECTOR:
+        return sizeof(scheme__bytevector)
+               + ((const scheme__bytevector *)obj)->length;
     default:
         assert(!"not a heap type");
         return 0;
@@ -96,8 +104,15 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
         mark_value(gc, p->cdr);
         break;
     }
+    case SCHEME_TYPE_VECTOR: {
+        const scheme__vector *v = (const scheme__vector *)obj;
+        for (size_t k = 0; k < v->length; k++)
+            mark_value(gc, v->elements[k]);
+        break;
+    }
     case SCHEME_TYPE_STRING:
     case SCHEME_TYPE_SYMBOL:
+    case SCHEME_TYPE_BYTEVECTOR:
         break;
     default:
         assert(!"not a heap type");

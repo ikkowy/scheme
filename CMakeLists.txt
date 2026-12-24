@@ -15,6 +15,7 @@ if(SCHEME_SANITIZE)
 endif()
 
 add_library(scheme_core STATIC
+    src/bytevector.c
     src/chainbuf.c
     src/gc.c
     src/lexer.c
@@ -22,6 +23,7 @@ add_library(scheme_core STATIC
     src/symbol.c
     src/unicode_unistring.c
     src/value.c
+    src/vector.c
 )
 target_include_directories(scheme_core PUBLIC src)
 target_link_libraries(scheme_core PRIVATE unistring)
@@ -57,3 +59,11 @@ add_test(NAME str COMMAND test_str)
 add_executable(test_symbol tests/test_symbol.c)
 target_link_libraries(test_symbol PRIVATE scheme_core)
 add_test(NAME symbol COMMAND test_symbol)
+
+add_executable(test_vector tests/test_vector.c)
+target_link_libraries(test_vector PRIVATE scheme_core)
+add_test(NAME vector COMMAND test_vector)
+
+add_executable(test_bytevector tests/test_bytevector.c)
+target_link_libraries(test_bytevector PRIVATE scheme_core)
+add_test(NAME bytevector COMMAND test_bytevector)

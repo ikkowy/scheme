@@ -57,7 +57,9 @@ typedef enum {
     SCHEME_TYPE_UNSPECIFIED,
     SCHEME_TYPE_PAIR,
     SCHEME_TYPE_STRING,
-    SCHEME_TYPE_SYMBOL
+    SCHEME_TYPE_SYMBOL,
+    SCHEME_TYPE_VECTOR,
+    SCHEME_TYPE_BYTEVECTOR
 } scheme_type;
 
 /* Header of every heap object. */
