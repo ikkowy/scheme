@@ -107,6 +107,25 @@ bool scheme_make_string_utf8(scheme_gc *gc, const uint8_t *s, size_t len,
     return true;
 }
 
+bool scheme_make_string_codepoints(scheme_gc *gc,
+                                   const unicode_codepoint *cps,
+                                   size_t length, scheme_value *out)
+{
+    unsigned width = 1;
+    for (size_t k = 0; k < length; k++) {
+        assert(unicode_is_scalar(cps[k]));
+        if (width_of(cps[k]) > width)
+            width = width_of(cps[k]);
+    }
+    scheme__string *str = allocate(gc, length, width);
+    if (str == NULL)
+        return false;
+    for (size_t k = 0; k < length; k++)
+        put(str->data, width, k, cps[k]);
+    *out = scheme__value_of(&str->header);
+    return true;
+}
+
 size_t scheme_string_length(scheme_value s)
 {
     return string_of(s)->length;

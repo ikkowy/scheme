@@ -1,0 +1,37 @@
+/*
+ * Compiler from expressions and definitions to bytecode.
+ *
+ * Compilation works without recursion, so nesting depth is limited only by
+ * memory. For now the syntax consists of the primitive expression types and
+ * define and begin.
+ */
+
+#ifndef SCHEME_COMPILER_H
+#define SCHEME_COMPILER_H
+
+#include "reader.h"
+
+typedef struct {
+    /* A short English description. */
+    const char *message;
+    /* The faulty form, a part of the form compiled. */
+    scheme_value form;
+    /* Where the faulty form begins; line 0 if unknown. */
+    scheme_lexer_position position;
+} scheme_syntax_error;
+
+/**
+ * Compiles a top-level form into a procedure without parameters that
+ * evaluates it. Global variables refer to the environment env; the form's
+ * literal constants become immutable.
+ *
+ * @param map    Where the form came from, for error positions; may be NULL.
+ * @param error  Describes a syntax error; may be NULL.
+ * @return SCHEME_ERROR_SYNTAX if the form is not a valid expression or
+ *         definition.
+ */
+scheme_status scheme_compile(scheme_gc *gc, scheme_value env,
+                             scheme_value form, const scheme_source_map *map,
+                             scheme_value *out, scheme_syntax_error *error);
+
+#endif

@@ -1,8 +1,11 @@
 #include "gc.h"
 
 #include "bytevector.h"
+#include "environment.h"
+#include "error_object.h"
 #include "number.h"
 #include "port.h"
+#include "procedure.h"
 #include "str.h"
 #include "symbol.h"
 #include "vector.h"
@@ -59,6 +62,32 @@ static size_t object_size(const scheme__object *obj)
         return sizeof(scheme__compnum);
     case SCHEME_TYPE_PORT:
         return sizeof(scheme__port) + ((const scheme__port *)obj)->cap;
+    case SCHEME_TYPE_CLOSURE:
+        return sizeof(scheme__closure)
+               + ((const scheme__closure *)obj)->count * sizeof(scheme_value);
+    case SCHEME_TYPE_PRIMITIVE:
+        return sizeof(scheme__primitive);
+    case SCHEME_TYPE_CONTINUATION:
+        return sizeof(scheme__continuation)
+               + ((const scheme__continuation *)obj)->length
+                     * sizeof(scheme_value);
+    case SCHEME_TYPE_VALUES:
+        return sizeof(scheme__values)
+               + ((const scheme__values *)obj)->count * sizeof(scheme_value);
+    case SCHEME_TYPE_ERROR_OBJECT:
+        return sizeof(scheme__error_object);
+    case SCHEME_TYPE_ENVIRONMENT:
+        return sizeof(scheme__environment)
+               + idmap_memory_size(((const scheme__environment *)obj)->cells);
+    case SCHEME_TYPE_CODE: {
+        const scheme__code *c = (const scheme__code *)obj;
+        return sizeof(*c) + c->length * sizeof(*c->code)
+               + c->line_count * sizeof(*c->lines);
+    }
+    case SCHEME_TYPE_BOX:
+        return sizeof(scheme__box);
+    case SCHEME_TYPE_CELL:
+        return sizeof(scheme__cell);
     default:
         assert(!"not a heap type");
         return 0;
@@ -73,6 +102,14 @@ static void free_object(scheme__object *obj)
         bigint_free(((scheme__bignum *)obj)->value);
     else if (obj->type == SCHEME_TYPE_PORT)
         scheme__port_finalize((scheme__port *)obj);
+    else if (obj->type == SCHEME_TYPE_CONTINUATION)
+        free(((scheme__continuation *)obj)->stack);
+    else if (obj->type == SCHEME_TYPE_ENVIRONMENT)
+        idmap_free(((scheme__environment *)obj)->cells);
+    else if (obj->type == SCHEME_TYPE_CODE) {
+        free(((scheme__code *)obj)->code);
+        free(((scheme__code *)obj)->lines);
+    }
     free(obj);
 }
 
@@ -139,12 +176,62 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
         mark_value(gc, c->imag);
         break;
     }
+    case SCHEME_TYPE_CLOSURE: {
+        const scheme__closure *c = (const scheme__closure *)obj;
+        mark_value(gc, c->code);
+        for (size_t k = 0; k < c->count; k++)
+            mark_value(gc, c->free[k]);
+        break;
+    }
+    case SCHEME_TYPE_CONTINUATION: {
+        const scheme__continuation *k = (const scheme__continuation *)obj;
+        mark_value(gc, k->winders);
+        for (size_t i = 0; i < k->length; i++)
+            mark_value(gc, k->stack[i]);
+        break;
+    }
+    case SCHEME_TYPE_VALUES: {
+        const scheme__values *v = (const scheme__values *)obj;
+        for (size_t k = 0; k < v->count; k++)
+            mark_value(gc, v->values[k]);
+        break;
+    }
+    case SCHEME_TYPE_ERROR_OBJECT: {
+        const scheme__error_object *e = (const scheme__error_object *)obj;
+        mark_value(gc, e->message);
+        mark_value(gc, e->irritants);
+        break;
+    }
+    case SCHEME_TYPE_ENVIRONMENT: {
+        const idmap *cells = ((const scheme__environment *)obj)->cells;
+        size_t index = 0;
+        uintptr_t symbol, cell;
+        while (idmap_next(cells, &index, &symbol, &cell))
+            mark_value(gc, cell);
+        break;
+    }
+    case SCHEME_TYPE_CODE: {
+        const scheme__code *c = (const scheme__code *)obj;
+        mark_value(gc, c->constants);
+        mark_value(gc, c->name);
+        break;
+    }
+    case SCHEME_TYPE_BOX:
+        mark_value(gc, ((const scheme__box *)obj)->value);
+        break;
+    case SCHEME_TYPE_CELL: {
+        const scheme__cell *c = (const scheme__cell *)obj;
+        mark_value(gc, c->name);
+        mark_value(gc, c->value);
+        break;
+    }
     case SCHEME_TYPE_STRING:
     case SCHEME_TYPE_SYMBOL:
     case SCHEME_TYPE_BYTEVECTOR:
     case SCHEME_TYPE_BIGNUM:
     case SCHEME_TYPE_FLONUM:
     case SCHEME_TYPE_PORT:
+    case SCHEME_TYPE_PRIMITIVE:
         break;
     default:
         assert(!"not a heap type");

@@ -1,0 +1,65 @@
+/*
+ * Environments: the global variables of a program.
+ *
+ * Each variable lives in a cell, which compiled code refers to directly. A
+ * cell exists from the first reference on, unbound until it is defined.
+ */
+
+#ifndef SCHEME_ENVIRONMENT_H
+#define SCHEME_ENVIRONMENT_H
+
+#include "gc.h"
+#include "idmap.h"
+
+typedef struct {
+    scheme__object header;
+    idmap *cells;               /* symbol to cell */
+} scheme__environment;
+
+typedef struct {
+    scheme__object header;
+    scheme_value name;
+    scheme_value value;         /* unassigned while unbound */
+} scheme__cell;
+
+static inline bool scheme_is_environment(scheme_value v)
+{
+    return scheme__is_object(v)
+           && scheme__object_of(v)->type == SCHEME_TYPE_ENVIRONMENT;
+}
+
+static inline scheme__cell *scheme__cell_of(scheme_value v)
+{
+    assert(scheme__is_object(v)
+           && scheme__object_of(v)->type == SCHEME_TYPE_CELL);
+    return (scheme__cell *)scheme__object_of(v);
+}
+
+/** @return false if memory is exhausted; *out is then unchanged. */
+bool scheme_make_environment(scheme_gc *gc, scheme_value *out);
+
+/**
+ * Finds the cell of a variable, creating an unbound one if there is none.
+ *
+ * @return false if memory is exhausted; *out is then unchanged.
+ */
+bool scheme__environment_cell(scheme_gc *gc, scheme_value env,
+                              scheme_value symbol, scheme_value *out);
+
+/** @return false if memory is exhausted. */
+bool scheme_environment_define(scheme_gc *gc, scheme_value env,
+                               scheme_value symbol, scheme_value value);
+
+/** @return false if the variable is unbound; *out is then unchanged. */
+bool scheme_environment_lookup(scheme_value env, scheme_value symbol,
+                               scheme_value *out);
+
+/**
+ * Defines in to every variable bound in from, with its present value.
+ *
+ * @return false if memory is exhausted.
+ */
+bool scheme__environment_import(scheme_gc *gc, scheme_value to,
+                                scheme_value from);
+
+#endif

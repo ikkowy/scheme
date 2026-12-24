@@ -2,6 +2,8 @@
 
 #include "unicode.h"
 
+#include <stdlib.h>
+
 #include <unicase.h>
 #include <unictype.h>
 #include <unistr.h>
@@ -88,4 +90,76 @@ uint8_t *unicode_foldcase_utf8(const uint8_t *s, size_t len, size_t *out_len)
         return NULL;
     /* NULL language: no locale-specific rules such as Turkish dotless i. */
     return u8_casefold(s, len, NULL, NULL, NULL, out_len);
+}
+
+bool unicode_is_alphabetic(unicode_codepoint cp)
+{
+    return unicode_is_scalar(cp) && uc_is_property_alphabetic(cp);
+}
+
+bool unicode_is_white_space(unicode_codepoint cp)
+{
+    return unicode_is_scalar(cp) && uc_is_property_white_space(cp);
+}
+
+bool unicode_is_uppercase(unicode_codepoint cp)
+{
+    return unicode_is_scalar(cp) && uc_is_property_uppercase(cp);
+}
+
+bool unicode_is_lowercase(unicode_codepoint cp)
+{
+    return unicode_is_scalar(cp) && uc_is_property_lowercase(cp);
+}
+
+int unicode_digit_value(unicode_codepoint cp)
+{
+    if (unicode_get_category(cp) != UNICODE_ND)
+        return -1;
+    return uc_decimal_value(cp);
+}
+
+unicode_codepoint unicode_upcase(unicode_codepoint cp)
+{
+    return unicode_is_scalar(cp) ? uc_toupper(cp) : cp;
+}
+
+unicode_codepoint unicode_downcase(unicode_codepoint cp)
+{
+    return unicode_is_scalar(cp) ? uc_tolower(cp) : cp;
+}
+
+unicode_codepoint unicode_foldcase(unicode_codepoint cp)
+{
+    uint8_t buf[4];
+    int n = unicode_encode_utf8(cp, buf);
+    if (n < 0)
+        return cp;
+    size_t len;
+    uint8_t *folded = u8_casefold(buf, (size_t)n, NULL, NULL, NULL, &len);
+    if (folded == NULL)
+        return unicode_downcase(cp);
+
+    /* Where the full folding takes several characters, the simple one
+     * agrees with the lowercase mapping. */
+    unicode_codepoint result;
+    int m = unicode_decode_utf8(folded, len, &result);
+    if (m < 0 || (size_t)m != len)
+        result = unicode_downcase(cp);
+    free(folded);
+    return result;
+}
+
+uint8_t *unicode_upcase_utf8(const uint8_t *s, size_t len, size_t *out_len)
+{
+    if (!unicode_is_valid_utf8(s, len))
+        return NULL;
+    return u8_toupper(s, len, NULL, NULL, NULL, out_len);
+}
+
+uint8_t *unicode_downcase_utf8(const uint8_t *s, size_t len, size_t *out_len)
+{
+    if (!unicode_is_valid_utf8(s, len))
+        return NULL;
+    return u8_tolower(s, len, NULL, NULL, NULL, out_len);
 }

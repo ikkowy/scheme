@@ -34,6 +34,15 @@ bool scheme_make_string(scheme_gc *gc, size_t length, unicode_codepoint fill,
 bool scheme_make_string_utf8(scheme_gc *gc, const uint8_t *s, size_t len,
                              scheme_value *out);
 
+/**
+ * Creates a string from length scalar values.
+ *
+ * @return false if memory is exhausted; *out is then unchanged.
+ */
+bool scheme_make_string_codepoints(scheme_gc *gc,
+                                   const unicode_codepoint *cps,
+                                   size_t length, scheme_value *out);
+
 static inline bool scheme_is_string(scheme_value v)
 {
     return scheme__is_object(v)

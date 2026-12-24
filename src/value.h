@@ -33,7 +33,13 @@ typedef enum {
     SCHEME_ERROR_IO,
     SCHEME_ERROR_CLOSED_PORT,
     /* The input does not follow the syntax of data. */
-    SCHEME_ERROR_READ
+    SCHEME_ERROR_READ,
+    /* The object must not be modified, such as a literal constant. */
+    SCHEME_ERROR_IMMUTABLE,
+    /* A form does not follow the syntax of expressions and definitions. */
+    SCHEME_ERROR_SYNTAX,
+    /* An object was raised and no exception handler took it. */
+    SCHEME_ERROR_UNCAUGHT
 } scheme_status;
 
 typedef struct scheme_gc scheme_gc;
@@ -64,7 +70,8 @@ enum {
     SCHEME__CONSTANT_TRUE,
     SCHEME__CONSTANT_EMPTY_LIST,
     SCHEME__CONSTANT_EOF,
-    SCHEME__CONSTANT_UNSPECIFIED
+    SCHEME__CONSTANT_UNSPECIFIED,
+    SCHEME__CONSTANT_UNASSIGNED
 };
 
 typedef enum {
@@ -74,6 +81,8 @@ typedef enum {
     SCHEME_TYPE_EMPTY_LIST,
     SCHEME_TYPE_EOF,
     SCHEME_TYPE_UNSPECIFIED,
+    /* Internal: the content of a variable that has no value yet. */
+    SCHEME_TYPE_UNASSIGNED,
     SCHEME_TYPE_PAIR,
     SCHEME_TYPE_STRING,
     SCHEME_TYPE_SYMBOL,
@@ -83,7 +92,17 @@ typedef enum {
     SCHEME_TYPE_RATNUM,
     SCHEME_TYPE_FLONUM,
     SCHEME_TYPE_COMPNUM,
-    SCHEME_TYPE_PORT
+    SCHEME_TYPE_PORT,
+    SCHEME_TYPE_CLOSURE,
+    SCHEME_TYPE_PRIMITIVE,
+    SCHEME_TYPE_CONTINUATION,
+    SCHEME_TYPE_VALUES,
+    SCHEME_TYPE_ERROR_OBJECT,
+    SCHEME_TYPE_ENVIRONMENT,
+    /* Internal objects of the compiler and the virtual machine. */
+    SCHEME_TYPE_CODE,
+    SCHEME_TYPE_BOX,
+    SCHEME_TYPE_CELL
 } scheme_type;
 
 /* Header of every heap object. */
@@ -214,6 +233,18 @@ static inline scheme_value scheme_unspecified(void)
                                   SCHEME__CONSTANT_UNSPECIFIED);
 }
 
+/** Internal: marks a variable that has no value yet. */
+static inline scheme_value scheme__unassigned(void)
+{
+    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                  SCHEME__CONSTANT_UNASSIGNED);
+}
+
+static inline bool scheme__is_unassigned(scheme_value v)
+{
+    return scheme_is_eq(v, scheme__unassigned());
+}
+
 static inline scheme_value scheme_make_boolean(bool b)
 {
     return b ? scheme_true() : scheme_false();
@@ -263,6 +294,8 @@ static inline scheme_type scheme_type_of(scheme_value v)
         return SCHEME_TYPE_EMPTY_LIST;
     case SCHEME__CONSTANT_EOF:
         return SCHEME_TYPE_EOF;
+    case SCHEME__CONSTANT_UNASSIGNED:
+        return SCHEME_TYPE_UNASSIGNED;
     default:
         assert(scheme_is_unspecified(v));
         return SCHEME_TYPE_UNSPECIFIED;

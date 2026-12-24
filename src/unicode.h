@@ -70,6 +70,43 @@ typedef enum {
  */
 unicode_category unicode_get_category(unicode_codepoint cp);
 
+/** The Alphabetic property. */
+bool unicode_is_alphabetic(unicode_codepoint cp);
+
+/** The White_Space property. */
+bool unicode_is_white_space(unicode_codepoint cp);
+
+/** The Uppercase property. */
+bool unicode_is_uppercase(unicode_codepoint cp);
+
+/** The Lowercase property. */
+bool unicode_is_lowercase(unicode_codepoint cp);
+
+/** The value of a decimal digit (category Nd), or -1 for other characters. */
+int unicode_digit_value(unicode_codepoint cp);
+
+/** The simple uppercase mapping: one character for one character. */
+unicode_codepoint unicode_upcase(unicode_codepoint cp);
+
+/** The simple lowercase mapping. */
+unicode_codepoint unicode_downcase(unicode_codepoint cp);
+
+/** The simple case folding. */
+unicode_codepoint unicode_foldcase(unicode_codepoint cp);
+
+/**
+ * Applies the full uppercase mapping to a UTF-8 string, without
+ * language-specific rules.
+ *
+ * @return A buffer to be released with free(), or NULL on invalid UTF-8 or
+ *         allocation failure. The result is not NUL-terminated.
+ */
+uint8_t *unicode_upcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
+
+/** Like unicode_upcase_utf8(), with the full lowercase mapping. */
+uint8_t *unicode_downcase_utf8(const uint8_t *s, size_t len,
+                               size_t *out_len);
+
 /**
  * Applies full Unicode case folding to a UTF-8 string.
  *

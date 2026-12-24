@@ -14,11 +14,39 @@ if(SCHEME_SANITIZE)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
+set(SCHEME_BUILTINS
+    src/builtins.c
+    src/builtins_base.c
+    src/builtins_control.c
+    src/builtins_number.c
+    src/builtins_port.c
+    src/builtins_text.c
+    src/builtins_vector.c
+)
+set_source_files_properties(${SCHEME_BUILTINS} PROPERTIES
+    COMPILE_OPTIONS -Wno-unused-parameter)
+
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/prelude.c
+    COMMAND ${CMAKE_COMMAND}
+        -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/prelude.scm
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/prelude.c
+        -DNAME=scheme__prelude
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS src/prelude.scm cmake/embed.cmake
+    COMMENT "Embedding the prelude"
+)
+
 add_library(scheme_core STATIC
+    ${SCHEME_BUILTINS}
+    ${CMAKE_CURRENT_BINARY_DIR}/prelude.c
     src/arith.c
     src/bigint_tommath.c
     src/bytevector.c
     src/chainbuf.c
+    src/compiler.c
+    src/environment.c
+    src/error_object.c
     src/gc.c
     src/idmap.c
     src/lexer.c
@@ -26,12 +54,14 @@ add_library(scheme_core STATIC
     src/number_text.c
     src/port.c
     src/printer.c
+    src/procedure.c
     src/reader.c
     src/str.c
     src/symbol.c
     src/unicode_unistring.c
     src/value.c
     src/vector.c
+    src/vm.c
 )
 target_include_directories(scheme_core PUBLIC src)
 target_link_libraries(scheme_core PRIVATE m tommath unistring)
@@ -107,3 +137,7 @@ add_test(NAME reader COMMAND test_reader)
 add_executable(test_printer tests/test_printer.c)
 target_link_libraries(test_printer PRIVATE scheme_core)
 add_test(NAME printer COMMAND test_printer)
+
+add_executable(test_vm tests/test_vm.c)
+target_link_libraries(test_vm PRIVATE scheme_core)
+add_test(NAME vm COMMAND test_vm)

@@ -30,6 +30,9 @@ bool idmap_put(idmap *map, uintptr_t key, uintptr_t value);
 
 size_t idmap_count(const idmap *map);
 
+/** The bytes the map occupies, including its own structure. */
+size_t idmap_memory_size(const idmap *map);
+
 /**
  * Iterates over the entries, starting with *index set to zero. Returns
  * false when there are no more; the map must not change in between.

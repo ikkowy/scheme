@@ -65,6 +65,12 @@ static const char *status_name(scheme_status s)
         return "closed port";
     case SCHEME_ERROR_READ:
         return "read";
+    case SCHEME_ERROR_IMMUTABLE:
+        return "immutable";
+    case SCHEME_ERROR_SYNTAX:
+        return "syntax";
+    case SCHEME_ERROR_UNCAUGHT:
+        return "uncaught";
     }
     return "?";
 }

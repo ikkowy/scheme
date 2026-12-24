@@ -3,6 +3,7 @@
 #include "bytevector.h"
 #include "idmap.h"
 #include "number_text.h"
+#include "procedure.h"
 #include "str.h"
 #include "symbol.h"
 #include "vector.h"
@@ -218,6 +219,42 @@ static void write_atom(output *o, scheme_value v, bool display)
         break;
     case SCHEME_TYPE_PORT:
         emit_string(o, "#<port>");
+        break;
+    case SCHEME_TYPE_CLOSURE:
+    case SCHEME_TYPE_PRIMITIVE: {
+        size_t len;
+        const char *name = scheme__procedure_name(v, &len);
+        emit_string(o, "#<procedure");
+        if (name != NULL) {
+            emit_string(o, " ");
+            emit(o, name, len);
+        }
+        emit_string(o, ">");
+        break;
+    }
+    case SCHEME_TYPE_CONTINUATION:
+        emit_string(o, "#<continuation>");
+        break;
+    case SCHEME_TYPE_VALUES:
+        emit_string(o, "#<values>");
+        break;
+    case SCHEME_TYPE_ERROR_OBJECT:
+        emit_string(o, "#<error-object>");
+        break;
+    case SCHEME_TYPE_ENVIRONMENT:
+        emit_string(o, "#<environment>");
+        break;
+    case SCHEME_TYPE_UNASSIGNED:
+        emit_string(o, "#<unassigned>");
+        break;
+    case SCHEME_TYPE_CODE:
+        emit_string(o, "#<code>");
+        break;
+    case SCHEME_TYPE_BOX:
+        emit_string(o, "#<box>");
+        break;
+    case SCHEME_TYPE_CELL:
+        emit_string(o, "#<cell>");
         break;
     case SCHEME_TYPE_PAIR:
     case SCHEME_TYPE_VECTOR:

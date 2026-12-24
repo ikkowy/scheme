@@ -118,3 +118,8 @@ bool idmap_next(const idmap *map, size_t *index, uintptr_t *key,
     }
     return false;
 }
+
+size_t idmap_memory_size(const idmap *map)
+{
+    return sizeof(*map) + map->cap * sizeof(entry);
+}
