@@ -37,3 +37,7 @@ add_test(NAME chainbuf COMMAND test_chainbuf)
 add_executable(test_lexer tests/test_lexer.c)
 target_link_libraries(test_lexer PRIVATE scheme_core)
 add_test(NAME lexer COMMAND test_lexer)
+
+add_executable(test_value tests/test_value.c)
+target_link_libraries(test_value PRIVATE scheme_core)
+add_test(NAME value COMMAND test_value)

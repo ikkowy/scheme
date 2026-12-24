@@ -1,0 +1,208 @@
+/*
+ * Representation of Scheme values.
+ *
+ * A value is one machine word. Code outside this header must not depend on
+ * its bit layout. Names starting with scheme__ or SCHEME__ are internal to
+ * this header.
+ */
+
+#ifndef SCHEME_VALUE_H
+#define SCHEME_VALUE_H
+
+#include "unicode.h"
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef uintptr_t scheme_value;
+
+/*
+ * Bit layout. The low bits select the kind of value:
+ *
+ *   ...xxxx1  fixnum, the remaining bits hold the integer
+ *   ...x000   pointer to a heap object, which is aligned to 8 bytes
+ *   ...x010   immediate; bits 3-7 hold its kind, the bits above its payload
+ *
+ * The tags 100 and 110 are unused.
+ */
+enum {
+    SCHEME__TAG_BITS = 3,
+    SCHEME__TAG_IMMEDIATE = 2,
+    SCHEME__KIND_BITS = 5,
+    SCHEME__PAYLOAD_SHIFT = SCHEME__TAG_BITS + SCHEME__KIND_BITS
+};
+
+enum {
+    SCHEME__KIND_CHAR,
+    SCHEME__KIND_CONSTANT
+};
+
+enum {
+    SCHEME__CONSTANT_FALSE,
+    SCHEME__CONSTANT_TRUE,
+    SCHEME__CONSTANT_EMPTY_LIST,
+    SCHEME__CONSTANT_EOF,
+    SCHEME__CONSTANT_UNSPECIFIED
+};
+
+typedef enum {
+    SCHEME_TYPE_FIXNUM,
+    SCHEME_TYPE_CHAR,
+    SCHEME_TYPE_BOOLEAN,
+    SCHEME_TYPE_EMPTY_LIST,
+    SCHEME_TYPE_EOF,
+    SCHEME_TYPE_UNSPECIFIED
+} scheme_type;
+
+#define SCHEME_FIXNUM_MAX (INTPTR_MAX / 2)
+#define SCHEME_FIXNUM_MIN (-SCHEME_FIXNUM_MAX - 1)
+
+static inline scheme_value scheme__make_immediate(uintptr_t kind,
+                                                  uintptr_t payload)
+{
+    return payload << SCHEME__PAYLOAD_SHIFT
+           | kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE;
+}
+
+static inline bool scheme__is_immediate_kind(scheme_value v, uintptr_t kind)
+{
+    uintptr_t mask = ((uintptr_t)1 << SCHEME__PAYLOAD_SHIFT) - 1;
+    return (v & mask) == (kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE);
+}
+
+/** Corresponds to eq? in Scheme. */
+static inline bool scheme_is_eq(scheme_value a, scheme_value b)
+{
+    return a == b;
+}
+
+static inline bool scheme_is_in_fixnum_range(intptr_t n)
+{
+    return n >= SCHEME_FIXNUM_MIN && n <= SCHEME_FIXNUM_MAX;
+}
+
+static inline bool scheme_is_fixnum(scheme_value v)
+{
+    return (v & 1) != 0;
+}
+
+/** n must be in fixnum range. */
+static inline scheme_value scheme_make_fixnum(intptr_t n)
+{
+    assert(scheme_is_in_fixnum_range(n));
+    return (uintptr_t)n << 1 | 1;
+}
+
+static inline intptr_t scheme_fixnum_value(scheme_value v)
+{
+    assert(scheme_is_fixnum(v));
+    /* Sign extension without relying on the behavior of signed shifts. */
+    uintptr_t sign = (uintptr_t)SCHEME_FIXNUM_MAX + 1;
+    uintptr_t u = v >> 1;
+    return (intptr_t)(u ^ sign) - (intptr_t)sign;
+}
+
+static inline bool scheme_is_char(scheme_value v)
+{
+    return scheme__is_immediate_kind(v, SCHEME__KIND_CHAR);
+}
+
+/** cp must be a Unicode scalar value. */
+static inline scheme_value scheme_make_char(unicode_codepoint cp)
+{
+    assert(unicode_is_scalar(cp));
+    return scheme__make_immediate(SCHEME__KIND_CHAR, cp);
+}
+
+static inline unicode_codepoint scheme_char_value(scheme_value v)
+{
+    assert(scheme_is_char(v));
+    return (unicode_codepoint)(v >> SCHEME__PAYLOAD_SHIFT);
+}
+
+static inline scheme_value scheme_false(void)
+{
+    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                  SCHEME__CONSTANT_FALSE);
+}
+
+static inline scheme_value scheme_true(void)
+{
+    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                  SCHEME__CONSTANT_TRUE);
+}
+
+static inline scheme_value scheme_empty_list(void)
+{
+    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                  SCHEME__CONSTANT_EMPTY_LIST);
+}
+
+static inline scheme_value scheme_eof(void)
+{
+    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                  SCHEME__CONSTANT_EOF);
+}
+
+/** The value of expressions whose value the standard leaves unspecified. */
+static inline scheme_value scheme_unspecified(void)
+{
+    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                  SCHEME__CONSTANT_UNSPECIFIED);
+}
+
+static inline scheme_value scheme_make_boolean(bool b)
+{
+    return b ? scheme_true() : scheme_false();
+}
+
+static inline bool scheme_is_boolean(scheme_value v)
+{
+    return scheme_is_eq(v, scheme_false()) || scheme_is_eq(v, scheme_true());
+}
+
+/** Only #f counts as false in conditionals; everything else is true. */
+static inline bool scheme_is_false(scheme_value v)
+{
+    return scheme_is_eq(v, scheme_false());
+}
+
+static inline bool scheme_is_empty_list(scheme_value v)
+{
+    return scheme_is_eq(v, scheme_empty_list());
+}
+
+static inline bool scheme_is_eof(scheme_value v)
+{
+    return scheme_is_eq(v, scheme_eof());
+}
+
+static inline bool scheme_is_unspecified(scheme_value v)
+{
+    return scheme_is_eq(v, scheme_unspecified());
+}
+
+static inline scheme_type scheme_type_of(scheme_value v)
+{
+    if (scheme_is_fixnum(v))
+        return SCHEME_TYPE_FIXNUM;
+    if (scheme_is_char(v))
+        return SCHEME_TYPE_CHAR;
+    assert(scheme__is_immediate_kind(v, SCHEME__KIND_CONSTANT));
+
+    switch (v >> SCHEME__PAYLOAD_SHIFT) {
+    case SCHEME__CONSTANT_FALSE:
+    case SCHEME__CONSTANT_TRUE:
+        return SCHEME_TYPE_BOOLEAN;
+    case SCHEME__CONSTANT_EMPTY_LIST:
+        return SCHEME_TYPE_EMPTY_LIST;
+    case SCHEME__CONSTANT_EOF:
+        return SCHEME_TYPE_EOF;
+    default:
+        assert(scheme_is_unspecified(v));
+        return SCHEME_TYPE_UNSPECIFIED;
+    }
+}
+
+#endif
