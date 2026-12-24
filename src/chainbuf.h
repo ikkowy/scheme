@@ -4,6 +4,10 @@
  * Each block is twice the size of the previous one. Blocks are never moved,
  * so appending never copies existing data. The content is addressed as one
  * contiguous range of offsets; a range may span several blocks.
+ *
+ * Shrinking keeps the block holding the new end and one spare block after
+ * it, and releases the rest. The spare block avoids repeated allocation when
+ * the size moves back and forth across a block boundary.
  */
 
 #ifndef SCHEME_CHAINBUF_H
@@ -24,8 +28,8 @@ void chainbuf_free(chainbuf *b);
 /**
  * Appends bytes to the end of the buffer.
  *
- * @return false on allocation failure; the buffer may then contain a prefix
- *         of @p data.
+ * @return false on allocation failure, in which case the content is
+ *         unchanged.
  */
 bool chainbuf_append(chainbuf *b, const uint8_t *data, size_t len);
 
@@ -34,6 +38,17 @@ bool chainbuf_append_byte(chainbuf *b, uint8_t byte);
 
 /** Returns the number of bytes stored. */
 size_t chainbuf_size(const chainbuf *b);
+
+/** Returns the number of bytes the allocated blocks can hold. */
+size_t chainbuf_capacity(const chainbuf *b);
+
+/**
+ * Discards all content after the first @p size bytes.
+ *
+ * @p size must not exceed chainbuf_size(). Offsets at or beyond @p size
+ * become invalid.
+ */
+void chainbuf_truncate(chainbuf *b, size_t size);
 
 /**
  * Copies a range of the buffer's content.

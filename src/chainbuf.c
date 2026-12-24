@@ -27,6 +27,7 @@ static size_t block_start(size_t k)
     return block_size(k) - FIRST_BLOCK_SIZE;
 }
 
+/* Index of the block containing offset; the inverse of block_start. */
 static size_t block_of(size_t offset)
 {
     size_t q = offset / FIRST_BLOCK_SIZE + 1;
@@ -52,17 +53,21 @@ void chainbuf_free(chainbuf *b)
 
 bool chainbuf_append(chainbuf *b, const uint8_t *data, size_t len)
 {
+    size_t old_size = b->size;
+
     while (len > 0) {
-        if (b->size == block_start(b->block_count)) {
-            if (b->block_count == MAX_BLOCKS)
+        if (b->size == chainbuf_capacity(b)) {
+            uint8_t *block = NULL;
+            if (b->block_count < MAX_BLOCKS)
+                block = malloc(block_size(b->block_count));
+            if (block == NULL) {
+                chainbuf_truncate(b, old_size);
                 return false;
-            uint8_t *block = malloc(block_size(b->block_count));
-            if (block == NULL)
-                return false;
+            }
             b->blocks[b->block_count++] = block;
         }
 
-        size_t k = b->block_count - 1;
+        size_t k = block_of(b->size);
         size_t used = b->size - block_start(k);
         size_t n = block_size(k) - used;
         if (n > len)
@@ -84,6 +89,21 @@ bool chainbuf_append_byte(chainbuf *b, uint8_t byte)
 size_t chainbuf_size(const chainbuf *b)
 {
     return b->size;
+}
+
+size_t chainbuf_capacity(const chainbuf *b)
+{
+    return block_start(b->block_count);
+}
+
+void chainbuf_truncate(chainbuf *b, size_t size)
+{
+    assert(size <= b->size);
+    b->size = size;
+
+    size_t keep = block_of(size) + 2;
+    while (b->block_count > keep)
+        free(b->blocks[--b->block_count]);
 }
 
 void chainbuf_read(const chainbuf *b, size_t offset, size_t len,
