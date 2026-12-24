@@ -16,8 +16,10 @@ endif()
 
 add_library(scheme_core STATIC
     src/chainbuf.c
+    src/gc.c
     src/lexer.c
     src/unicode_unistring.c
+    src/value.c
 )
 target_include_directories(scheme_core PUBLIC src)
 target_link_libraries(scheme_core PRIVATE unistring)
@@ -41,3 +43,7 @@ add_test(NAME lexer COMMAND test_lexer)
 add_executable(test_value tests/test_value.c)
 target_link_libraries(test_value PRIVATE scheme_core)
 add_test(NAME value COMMAND test_value)
+
+add_executable(test_gc tests/test_gc.c)
+target_link_libraries(test_gc PRIVATE scheme_core)
+add_test(NAME gc COMMAND test_gc)

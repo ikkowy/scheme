@@ -1,0 +1,210 @@
+#include "gc.h"
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+enum { MIN_THRESHOLD = 256 * 1024, INITIAL_MARK_STACK = 256 };
+
+struct scheme_gc {
+    scheme__object *objects;
+    size_t object_count;
+    size_t allocated;
+    size_t threshold;       /* collect once allocated would exceed this */
+    scheme__gc_root *roots;
+
+    /* Gray objects: marked, but their children are not yet. */
+    scheme__object **mark_stack;
+    size_t mark_stack_len;
+    size_t mark_stack_cap;
+    size_t mark_stack_limit;
+    bool mark_overflow;
+};
+
+static size_t object_size(const scheme__object *obj)
+{
+    switch ((scheme_type)obj->type) {
+    case SCHEME_TYPE_PAIR:
+        return sizeof(scheme__pair);
+    default:
+        assert(!"not a heap type");
+        return 0;
+    }
+}
+
+/*
+ * Pushes a marked object whose children still need marking. If the stack
+ * cannot grow, the object stays marked and the overflow is noted, so that
+ * a later heap scan reaches its children.
+ */
+static void push_gray(scheme_gc *gc, scheme__object *obj)
+{
+    if (gc->mark_stack_len == gc->mark_stack_cap) {
+        size_t cap = gc->mark_stack_cap > 0 ? gc->mark_stack_cap * 2
+                                            : INITIAL_MARK_STACK;
+        if (cap > gc->mark_stack_limit)
+            cap = gc->mark_stack_limit;
+        scheme__object **stack = NULL;
+        if (cap > gc->mark_stack_cap && cap <= SIZE_MAX / sizeof(*stack))
+            stack = realloc(gc->mark_stack, cap * sizeof(*stack));
+        if (stack == NULL) {
+            gc->mark_overflow = true;
+            return;
+        }
+        gc->mark_stack = stack;
+        gc->mark_stack_cap = cap;
+    }
+    gc->mark_stack[gc->mark_stack_len++] = obj;
+}
+
+static void mark_value(scheme_gc *gc, scheme_value v)
+{
+    if (!scheme__is_object(v))
+        return;
+    scheme__object *obj = scheme__object_of(v);
+    if (obj->marked)
+        return;
+    obj->marked = true;
+    push_gray(gc, obj);
+}
+
+static void mark_children(scheme_gc *gc, const scheme__object *obj)
+{
+    switch ((scheme_type)obj->type) {
+    case SCHEME_TYPE_PAIR: {
+        const scheme__pair *p = (const scheme__pair *)obj;
+        mark_value(gc, p->car);
+        mark_value(gc, p->cdr);
+        break;
+    }
+    default:
+        assert(!"not a heap type");
+    }
+}
+
+static void drain_mark_stack(scheme_gc *gc)
+{
+    while (gc->mark_stack_len > 0)
+        mark_children(gc, gc->mark_stack[--gc->mark_stack_len]);
+}
+
+static void mark(scheme_gc *gc)
+{
+    gc->mark_overflow = false;
+    for (const scheme__gc_root *r = gc->roots; r != NULL; r = r->prev) {
+        mark_value(gc, *r->value);
+        drain_mark_stack(gc);
+    }
+
+    /* Marked objects whose children were lost are found by a heap scan. */
+    while (gc->mark_overflow) {
+        gc->mark_overflow = false;
+        for (const scheme__object *o = gc->objects; o != NULL; o = o->next) {
+            if (o->marked) {
+                mark_children(gc, o);
+                drain_mark_stack(gc);
+            }
+        }
+    }
+}
+
+static void sweep(scheme_gc *gc)
+{
+    scheme__object **link = &gc->objects;
+    while (*link != NULL) {
+        scheme__object *obj = *link;
+        if (obj->marked) {
+            obj->marked = false;
+            link = &obj->next;
+        } else {
+            *link = obj->next;
+            gc->allocated -= object_size(obj);
+            gc->object_count--;
+            free(obj);
+        }
+    }
+}
+
+scheme_gc *scheme_gc_new(void)
+{
+    scheme_gc *gc = calloc(1, sizeof(*gc));
+    if (gc == NULL)
+        return NULL;
+    gc->threshold = MIN_THRESHOLD;
+    gc->mark_stack_limit = SIZE_MAX;
+    return gc;
+}
+
+void scheme_gc_free(scheme_gc *gc)
+{
+    if (gc == NULL)
+        return;
+    scheme__object *obj = gc->objects;
+    while (obj != NULL) {
+        scheme__object *next = obj->next;
+        free(obj);
+        obj = next;
+    }
+    free(gc->mark_stack);
+    free(gc);
+}
+
+void scheme_gc_collect(scheme_gc *gc)
+{
+    mark(gc);
+    sweep(gc);
+    gc->threshold = gc->allocated > MIN_THRESHOLD / 2 ? gc->allocated * 2
+                                                      : MIN_THRESHOLD;
+}
+
+scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
+                                   size_t size)
+{
+    assert(size >= sizeof(scheme__object));
+    if (gc->allocated > gc->threshold || size > gc->threshold - gc->allocated)
+        scheme_gc_collect(gc);
+
+    scheme__object *obj = malloc(size);
+    if (obj == NULL) {
+        scheme_gc_collect(gc);
+        obj = malloc(size);
+        if (obj == NULL)
+            return NULL;
+    }
+    assert(((uintptr_t)obj & 7) == 0);
+
+    obj->type = (uint8_t)type;
+    obj->marked = false;
+    obj->next = gc->objects;
+    gc->objects = obj;
+    gc->object_count++;
+    gc->allocated += size;
+    return obj;
+}
+
+size_t scheme_gc_object_count(const scheme_gc *gc)
+{
+    return gc->object_count;
+}
+
+size_t scheme_gc_allocated_bytes(const scheme_gc *gc)
+{
+    return gc->allocated;
+}
+
+void scheme__gc_push_root(scheme_gc *gc, scheme__gc_root *root)
+{
+    root->prev = gc->roots;
+    gc->roots = root;
+}
+
+void scheme__gc_pop_root(scheme_gc *gc, scheme__gc_root *root)
+{
+    assert(gc->roots == root);
+    gc->roots = root->prev;
+}
+
+void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit)
+{
+    gc->mark_stack_limit = limit;
+}

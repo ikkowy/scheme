@@ -1,0 +1,64 @@
+/*
+ * Garbage-collected heap.
+ *
+ * Objects are reclaimed by mark and sweep. Any allocation may trigger a
+ * collection, which frees every object not reachable from a root. A C
+ * variable that holds a value across an allocation must therefore be
+ * registered as a root with SCHEME_GC_PROTECT.
+ */
+
+#ifndef SCHEME_GC_H
+#define SCHEME_GC_H
+
+#include "value.h"
+
+#include <stddef.h>
+
+typedef struct scheme_gc scheme_gc;
+
+typedef struct scheme__gc_root {
+    scheme_value *value;
+    struct scheme__gc_root *prev;
+} scheme__gc_root;
+
+/**
+ * Registers the variable var as a root until SCHEME_GC_UNPROTECT.
+ *
+ * The collector reads var each time it runs, so later assignments to var
+ * are protected as well. Registration never fails. Roots must be released
+ * in reverse order, before var goes out of scope.
+ */
+#define SCHEME_GC_PROTECT(gc, var)                                         \
+    scheme__gc_root scheme__root_##var = { &(var), NULL };                 \
+    scheme__gc_push_root((gc), &scheme__root_##var)
+
+#define SCHEME_GC_UNPROTECT(gc, var)                                       \
+    scheme__gc_pop_root((gc), &scheme__root_##var)
+
+void scheme__gc_push_root(scheme_gc *gc, scheme__gc_root *root);
+void scheme__gc_pop_root(scheme_gc *gc, scheme__gc_root *root);
+
+/** @return NULL if memory is exhausted. */
+scheme_gc *scheme_gc_new(void);
+
+/** Frees the heap together with all objects in it. */
+void scheme_gc_free(scheme_gc *gc);
+
+void scheme_gc_collect(scheme_gc *gc);
+
+/**
+ * Allocates an object of size bytes, starting with a scheme__object header,
+ * and initializes the header.
+ *
+ * @return NULL if memory is exhausted, even after a collection.
+ */
+scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
+                                   size_t size);
+
+size_t scheme_gc_object_count(const scheme_gc *gc);
+size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
+
+/** Limits the mark stack, to test collection when it overflows. */
+void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit);
+
+#endif

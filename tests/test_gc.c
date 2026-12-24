@@ -1,0 +1,281 @@
+#include "check.h"
+#include "gc.h"
+
+/* Builds the list (n-1 ... 1 0). */
+static bool make_list(scheme_gc *gc, intptr_t n, scheme_value *out)
+{
+    scheme_value list = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, list);
+    for (intptr_t i = 0; i < n; i++) {
+        if (!scheme_make_pair(gc, scheme_make_fixnum(i), list, &list)) {
+            SCHEME_GC_UNPROTECT(gc, list);
+            return false;
+        }
+    }
+    SCHEME_GC_UNPROTECT(gc, list);
+    *out = list;
+    return true;
+}
+
+static bool is_list_intact(scheme_value list, intptr_t n)
+{
+    for (intptr_t i = n - 1; i >= 0; i--) {
+        if (!scheme_is_pair(list) || !scheme_is_fixnum(scheme_car(list))
+            || scheme_fixnum_value(scheme_car(list)) != i)
+            return false;
+        list = scheme_cdr(list);
+    }
+    return scheme_is_empty_list(list);
+}
+
+static void test_empty(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    CHECK(gc != NULL);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+    CHECK_EQ_INT(scheme_gc_allocated_bytes(gc), 0);
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+    scheme_gc_free(gc);
+    scheme_gc_free(NULL);
+}
+
+static void test_pairs(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value p = scheme_false();
+    CHECK(scheme_make_pair(gc, scheme_make_fixnum(1), scheme_make_char('a'),
+                           &p));
+    CHECK(scheme_is_pair(p));
+    CHECK_EQ_INT(scheme_type_of(p), SCHEME_TYPE_PAIR);
+    CHECK_EQ_INT(scheme_fixnum_value(scheme_car(p)), 1);
+    CHECK_EQ_INT(scheme_char_value(scheme_cdr(p)), 'a');
+
+    scheme_set_car(p, scheme_true());
+    scheme_set_cdr(p, scheme_empty_list());
+    CHECK(scheme_is_eq(scheme_car(p), scheme_true()));
+    CHECK(scheme_is_empty_list(scheme_cdr(p)));
+
+    CHECK(!scheme_is_pair(scheme_empty_list()));
+    CHECK(!scheme_is_pair(scheme_make_fixnum(0)));
+    CHECK(!scheme_is_pair(scheme_make_char(0)));
+    CHECK(!scheme_is_pair(scheme_false()));
+
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 1);
+    CHECK(scheme_gc_allocated_bytes(gc) > 0);
+    scheme_gc_free(gc);
+}
+
+static void test_unreachable_objects_are_freed(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value list;
+    CHECK(make_list(gc, 1000, &list));
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 1000);
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+    CHECK_EQ_INT(scheme_gc_allocated_bytes(gc), 0);
+    scheme_gc_free(gc);
+}
+
+static void test_protected_objects_survive(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value list = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, list);
+    CHECK(make_list(gc, 1000, &list));
+
+    scheme_value garbage;
+    CHECK(make_list(gc, 500, &garbage));
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 1500);
+
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 1000);
+    CHECK(is_list_intact(list, 1000));
+
+    /* Only the head is still referenced from the root. */
+    list = scheme_cdr(scheme_cdr(list));
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 998);
+    CHECK(is_list_intact(list, 998));
+
+    SCHEME_GC_UNPROTECT(gc, list);
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+    scheme_gc_free(gc);
+}
+
+/* Enough allocation to trigger many automatic collections. */
+static void test_automatic_collection(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value list = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, list);
+
+    size_t max_objects = 0;
+    for (intptr_t i = 0; i < 200000; i++) {
+        scheme_value garbage;
+        CHECK(scheme_make_pair(gc, scheme_make_fixnum(i), list, &garbage));
+        if (i % 10 == 0)
+            CHECK(scheme_make_pair(gc, scheme_make_fixnum(i / 10), list,
+                                   &list));
+        if (scheme_gc_object_count(gc) > max_objects)
+            max_objects = scheme_gc_object_count(gc);
+    }
+
+    CHECK(is_list_intact(list, 20000));
+    CHECK(max_objects < 100000);
+    SCHEME_GC_UNPROTECT(gc, list);
+    scheme_gc_free(gc);
+}
+
+/*
+ * The list is held in an unprotected local. That is safe, because during
+ * each allocation it is only an argument, which scheme_make_pair protects.
+ */
+static void test_arguments_are_protected(void)
+{
+    enum { LENGTH = 100000 };
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value list = scheme_empty_list();
+    for (intptr_t i = 0; i < LENGTH; i++)
+        CHECK(scheme_make_pair(gc, scheme_make_fixnum(i), list, &list));
+
+    scheme_value pair = scheme_false();
+    CHECK(scheme_make_pair(gc, list, scheme_empty_list(), &pair));
+    CHECK(is_list_intact(scheme_car(pair), LENGTH));
+    scheme_gc_free(gc);
+}
+
+static void test_cycles(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value a = scheme_empty_list(), b = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, a);
+    SCHEME_GC_PROTECT(gc, b);
+    CHECK(scheme_make_pair(gc, scheme_make_fixnum(1), scheme_empty_list(),
+                           &a));
+    CHECK(scheme_make_pair(gc, scheme_make_fixnum(2), a, &b));
+    scheme_set_cdr(a, b);
+    scheme_set_car(a, a);
+
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 2);
+    CHECK(scheme_is_eq(scheme_cdr(scheme_cdr(a)), a));
+
+    b = scheme_empty_list();
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 2);
+
+    a = scheme_empty_list();
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+
+    SCHEME_GC_UNPROTECT(gc, b);
+    SCHEME_GC_UNPROTECT(gc, a);
+    scheme_gc_free(gc);
+}
+
+static void test_shared_structure(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value shared = scheme_empty_list(), top = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, shared);
+    SCHEME_GC_PROTECT(gc, top);
+    CHECK(make_list(gc, 10, &shared));
+    CHECK(scheme_make_pair(gc, shared, shared, &top));
+    shared = scheme_empty_list();
+
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 11);
+    CHECK(is_list_intact(scheme_car(top), 10));
+    CHECK(is_list_intact(scheme_cdr(top), 10));
+
+    SCHEME_GC_UNPROTECT(gc, top);
+    SCHEME_GC_UNPROTECT(gc, shared);
+    scheme_gc_free(gc);
+}
+
+/* Nesting in the car, which a recursive marker would follow on the stack. */
+static bool make_deep_tree(scheme_gc *gc, intptr_t depth, scheme_value *out)
+{
+    scheme_value tree = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, tree);
+    for (intptr_t i = 0; i < depth; i++) {
+        if (!scheme_make_pair(gc, tree, scheme_make_fixnum(i), &tree)) {
+            SCHEME_GC_UNPROTECT(gc, tree);
+            return false;
+        }
+    }
+    SCHEME_GC_UNPROTECT(gc, tree);
+    *out = tree;
+    return true;
+}
+
+static bool is_deep_tree_intact(scheme_value tree, intptr_t depth)
+{
+    for (intptr_t i = depth - 1; i >= 0; i--) {
+        if (!scheme_is_pair(tree) || scheme_fixnum_value(scheme_cdr(tree)) != i)
+            return false;
+        tree = scheme_car(tree);
+    }
+    return scheme_is_empty_list(tree);
+}
+
+static void test_deep_nesting(void)
+{
+    enum { DEPTH = 1000000 };
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value tree = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, tree);
+    CHECK(make_deep_tree(gc, DEPTH, &tree));
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), DEPTH);
+    CHECK(is_deep_tree_intact(tree, DEPTH));
+    SCHEME_GC_UNPROTECT(gc, tree);
+    scheme_gc_free(gc);
+}
+
+static void test_mark_stack_overflow(void)
+{
+    static const size_t limits[] = { 0, 1, 2, 3, 7 };
+    for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); i++) {
+        scheme_gc *gc = scheme_gc_new();
+        scheme_value tree = scheme_empty_list();
+        scheme_value list = scheme_empty_list();
+        SCHEME_GC_PROTECT(gc, tree);
+        SCHEME_GC_PROTECT(gc, list);
+        CHECK(make_deep_tree(gc, 1000, &tree));
+        CHECK(make_list(gc, 1000, &list));
+        CHECK(scheme_make_pair(gc, tree, list, &list));
+        tree = scheme_empty_list();
+
+        scheme_value garbage;
+        CHECK(make_deep_tree(gc, 500, &garbage));
+
+        scheme__gc_set_mark_stack_limit(gc, limits[i]);
+        scheme_gc_collect(gc);
+        CHECK_EQ_INT(scheme_gc_object_count(gc), 2001);
+        CHECK(is_deep_tree_intact(scheme_car(list), 1000));
+        CHECK(is_list_intact(scheme_cdr(list), 1000));
+
+        SCHEME_GC_UNPROTECT(gc, list);
+        SCHEME_GC_UNPROTECT(gc, tree);
+        scheme_gc_free(gc);
+    }
+}
+
+int main(void)
+{
+    test_empty();
+    test_pairs();
+    test_unreachable_objects_are_freed();
+    test_protected_objects_survive();
+    test_automatic_collection();
+    test_arguments_are_protected();
+    test_cycles();
+    test_shared_structure();
+    test_deep_nesting();
+    test_mark_stack_overflow();
+    return CHECK_DONE();
+}

@@ -3,7 +3,7 @@
  *
  * A value is one machine word. Code outside this header must not depend on
  * its bit layout. Names starting with scheme__ or SCHEME__ are internal to
- * this header.
+ * the interpreter's value and memory management.
  */
 
 #ifndef SCHEME_VALUE_H
@@ -16,6 +16,8 @@
 #include <stdint.h>
 
 typedef uintptr_t scheme_value;
+
+typedef struct scheme_gc scheme_gc;
 
 /*
  * Bit layout. The low bits select the kind of value:
@@ -52,8 +54,22 @@ typedef enum {
     SCHEME_TYPE_BOOLEAN,
     SCHEME_TYPE_EMPTY_LIST,
     SCHEME_TYPE_EOF,
-    SCHEME_TYPE_UNSPECIFIED
+    SCHEME_TYPE_UNSPECIFIED,
+    SCHEME_TYPE_PAIR
 } scheme_type;
+
+/* Header of every heap object. */
+typedef struct scheme__object {
+    struct scheme__object *next;    /* list of all objects */
+    uint8_t type;                   /* scheme_type */
+    bool marked;
+} scheme__object;
+
+typedef struct {
+    scheme__object header;
+    scheme_value car;
+    scheme_value cdr;
+} scheme__pair;
 
 #define SCHEME_FIXNUM_MAX (INTPTR_MAX / 2)
 #define SCHEME_FIXNUM_MIN (-SCHEME_FIXNUM_MAX - 1)
@@ -69,6 +85,23 @@ static inline bool scheme__is_immediate_kind(scheme_value v, uintptr_t kind)
 {
     uintptr_t mask = ((uintptr_t)1 << SCHEME__PAYLOAD_SHIFT) - 1;
     return (v & mask) == (kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE);
+}
+
+static inline bool scheme__is_object(scheme_value v)
+{
+    uintptr_t mask = ((uintptr_t)1 << SCHEME__TAG_BITS) - 1;
+    return (v & mask) == 0;
+}
+
+static inline scheme__object *scheme__object_of(scheme_value v)
+{
+    assert(scheme__is_object(v));
+    return (scheme__object *)v;
+}
+
+static inline scheme_value scheme__value_of(const scheme__object *obj)
+{
+    return (uintptr_t)obj;
 }
 
 /** Corresponds to eq? in Scheme. */
@@ -185,6 +218,8 @@ static inline bool scheme_is_unspecified(scheme_value v)
 
 static inline scheme_type scheme_type_of(scheme_value v)
 {
+    if (scheme__is_object(v))
+        return (scheme_type)scheme__object_of(v)->type;
     if (scheme_is_fixnum(v))
         return SCHEME_TYPE_FIXNUM;
     if (scheme_is_char(v))
@@ -203,6 +238,46 @@ static inline scheme_type scheme_type_of(scheme_value v)
         assert(scheme_is_unspecified(v));
         return SCHEME_TYPE_UNSPECIFIED;
     }
+}
+
+static inline bool scheme_is_pair(scheme_value v)
+{
+    return scheme__is_object(v)
+           && scheme__object_of(v)->type == SCHEME_TYPE_PAIR;
+}
+
+/**
+ * Allocates a pair.
+ *
+ * @return false if memory is exhausted; *out is then unchanged.
+ */
+bool scheme_make_pair(scheme_gc *gc, scheme_value car, scheme_value cdr,
+                      scheme_value *out);
+
+static inline scheme__pair *scheme__pair_of(scheme_value v)
+{
+    assert(scheme_is_pair(v));
+    return (scheme__pair *)scheme__object_of(v);
+}
+
+static inline scheme_value scheme_car(scheme_value pair)
+{
+    return scheme__pair_of(pair)->car;
+}
+
+static inline scheme_value scheme_cdr(scheme_value pair)
+{
+    return scheme__pair_of(pair)->cdr;
+}
+
+static inline void scheme_set_car(scheme_value pair, scheme_value v)
+{
+    scheme__pair_of(pair)->car = v;
+}
+
+static inline void scheme_set_cdr(scheme_value pair, scheme_value v)
+{
+    scheme__pair_of(pair)->cdr = v;
 }
 
 #endif
