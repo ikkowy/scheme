@@ -1,6 +1,7 @@
 #include "gc.h"
 
 #include "str.h"
+#include "symbol.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -21,6 +22,8 @@ struct scheme_gc {
     size_t mark_stack_cap;
     size_t mark_stack_limit;
     bool mark_overflow;
+
+    scheme__symbol_table symbols;
 };
 
 /* Includes the buffers the object owns. */
@@ -33,6 +36,8 @@ static size_t object_size(const scheme__object *obj)
         const scheme__string *s = (const scheme__string *)obj;
         return sizeof(*s) + s->length * s->width;
     }
+    case SCHEME_TYPE_SYMBOL:
+        return sizeof(scheme__symbol) + ((const scheme__symbol *)obj)->len;
     default:
         assert(!"not a heap type");
         return 0;
@@ -92,6 +97,7 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
         break;
     }
     case SCHEME_TYPE_STRING:
+    case SCHEME_TYPE_SYMBOL:
         break;
     default:
         assert(!"not a heap type");
@@ -162,12 +168,14 @@ void scheme_gc_free(scheme_gc *gc)
         obj = next;
     }
     free(gc->mark_stack);
+    free(gc->symbols.slots);
     free(gc);
 }
 
 void scheme_gc_collect(scheme_gc *gc)
 {
     mark(gc);
+    scheme__symbol_table_remove_unmarked(&gc->symbols);
     sweep(gc);
     gc->threshold = gc->allocated > MIN_THRESHOLD / 2 ? gc->allocated * 2
                                                       : MIN_THRESHOLD;
@@ -212,6 +220,11 @@ scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
     gc->objects = obj;
     gc->object_count++;
     return obj;
+}
+
+scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc)
+{
+    return &gc->symbols;
 }
 
 size_t scheme_gc_object_count(const scheme_gc *gc)

@@ -66,6 +66,11 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size);
 /** Frees a buffer from scheme__gc_malloc() of the given size. */
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size);
 
+typedef struct scheme__symbol_table scheme__symbol_table;
+
+/** The table of interned symbols, which the collector keeps weakly. */
+scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc);
+
 size_t scheme_gc_object_count(const scheme_gc *gc);
 size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
 
