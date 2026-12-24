@@ -517,6 +517,20 @@ static void test_hash_errors(void)
     check_single_error("#a\xFF", SCHEME_LEXER_ERROR_INVALID_UTF8);
 }
 
+static void test_form_feed(void)
+{
+    token_list t;
+    lex("a\fb\f\n\fc", &t);
+    CHECK_EQ_INT(t.count, 4);
+    CHECK_EQ_INT(t.tokens[1].start.line, 1);
+    CHECK_EQ_INT(t.tokens[1].start.column, 3);
+    CHECK_EQ_INT(t.tokens[2].start.line, 2);
+    CHECK_EQ_INT(t.tokens[2].start.column, 2);
+
+    CHECK_TOKENS("#t\f#\\a\f", TOK(BOOLEAN), TOK(CHARACTER));
+    check_single_error("\"a\\\f\nb\"", SCHEME_LEXER_ERROR_INVALID_ESCAPE);
+}
+
 static void test_error_recovery(void)
 {
     CHECK_TOKENS("(foo 1+ bar)", TOK(LPAREN), TXT(IDENTIFIER, "foo"),
@@ -578,6 +592,7 @@ int main(void)
     test_fold_case();
     test_labels();
     test_hash_errors();
+    test_form_feed();
     test_error_recovery();
     test_clear_text();
     test_chunking();

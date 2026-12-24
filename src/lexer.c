@@ -164,7 +164,8 @@ static void skip_invalid_byte(scheme_lexer *lx)
 
 static bool is_whitespace(unicode_codepoint cp)
 {
-    return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r';
+    return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r'
+           || cp == '\f';
 }
 
 static bool is_intraline_whitespace(unicode_codepoint cp)
