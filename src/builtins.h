@@ -28,6 +28,8 @@ extern const scheme__builtin scheme__port_builtins[];
 extern const size_t scheme__port_builtin_count;
 extern const scheme__builtin scheme__control_builtins[];
 extern const size_t scheme__control_builtin_count;
+extern const scheme__builtin scheme__record_builtins[];
+extern const size_t scheme__record_builtin_count;
 
 /* Scheme source of the standard procedures that call procedures. */
 extern const unsigned char scheme__prelude[];

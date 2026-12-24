@@ -14,10 +14,15 @@
 typedef struct {
     /* A short English description. */
     const char *message;
-    /* The faulty form, a part of the form compiled. */
+    /*
+     * The faulty form, possibly made by a macro. Nothing keeps it alive
+     * but what the caller roots.
+     */
     scheme_value form;
     /* Where the faulty form begins; line 0 if unknown. */
     scheme_lexer_position position;
+    /* Holds the message if it comes from the program. */
+    char text[200];
 } scheme_syntax_error;
 
 /**

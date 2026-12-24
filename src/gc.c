@@ -6,8 +6,10 @@
 #include "number.h"
 #include "port.h"
 #include "procedure.h"
+#include "record.h"
 #include "str.h"
 #include "symbol.h"
+#include "syntax.h"
 #include "vector.h"
 
 #include <assert.h>
@@ -88,6 +90,15 @@ static size_t object_size(const scheme__object *obj)
         return sizeof(scheme__box);
     case SCHEME_TYPE_CELL:
         return sizeof(scheme__cell);
+    case SCHEME_TYPE_RECORD_TYPE:
+        return sizeof(scheme__record_type);
+    case SCHEME_TYPE_RECORD:
+        return sizeof(scheme__record)
+               + ((const scheme__record *)obj)->count * sizeof(scheme_value);
+    case SCHEME_TYPE_IDENTIFIER:
+        return sizeof(scheme__identifier);
+    case SCHEME_TYPE_MACRO:
+        return sizeof(scheme__macro);
     default:
         assert(!"not a heap type");
         return 0;
@@ -208,6 +219,7 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
         uintptr_t symbol, cell;
         while (idmap_next(cells, &index, &symbol, &cell))
             mark_value(gc, cell);
+        mark_value(gc, ((const scheme__environment *)obj)->system);
         break;
     }
     case SCHEME_TYPE_CODE: {
@@ -223,6 +235,36 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
         const scheme__cell *c = (const scheme__cell *)obj;
         mark_value(gc, c->name);
         mark_value(gc, c->value);
+        break;
+    }
+    case SCHEME_TYPE_RECORD_TYPE: {
+        const scheme__record_type *t = (const scheme__record_type *)obj;
+        mark_value(gc, t->name);
+        mark_value(gc, t->fields);
+        break;
+    }
+    case SCHEME_TYPE_RECORD: {
+        const scheme__record *r = (const scheme__record *)obj;
+        mark_value(gc, r->type);
+        for (size_t k = 0; k < r->count; k++)
+            mark_value(gc, r->fields[k]);
+        break;
+    }
+    case SCHEME_TYPE_IDENTIFIER: {
+        const scheme__identifier *id = (const scheme__identifier *)obj;
+        mark_value(gc, id->name);
+        mark_value(gc, id->env);
+        mark_value(gc, id->token);
+        break;
+    }
+    case SCHEME_TYPE_MACRO: {
+        const scheme__macro *m = (const scheme__macro *)obj;
+        mark_value(gc, m->name);
+        mark_value(gc, m->literals);
+        mark_value(gc, m->rules);
+        mark_value(gc, m->ellipsis);
+        mark_value(gc, m->env);
+        mark_value(gc, m->token);
         break;
     }
     case SCHEME_TYPE_STRING:

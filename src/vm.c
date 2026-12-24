@@ -636,6 +636,8 @@ scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
     scheme_value thunk;
     scheme_status s = scheme_compile(vm->gc, vm->regs[REG_ENV], form, map,
                                      &thunk, error);
+    if (s == SCHEME_ERROR_SYNTAX && error != NULL)
+        vm->regs[REG_RESULT] = error->form;
     if (s != SCHEME_OK)
         return s;
     return execute(vm, thunk, scheme_empty_list(), result);
@@ -782,6 +784,7 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
         { scheme__vector_builtins, &scheme__vector_builtin_count },
         { scheme__port_builtins, &scheme__port_builtin_count },
         { scheme__control_builtins, &scheme__control_builtin_count },
+        { scheme__record_builtins, &scheme__record_builtin_count },
     };
     scheme_status s = SCHEME_OK;
     if (!scheme_make_environment(gc, &vm->regs[REG_ENV]))
@@ -804,6 +807,9 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
             || !scheme__environment_import(gc, vm->regs[REG_ENV],
                                            vm->regs[REG_TEMP]))
             s = SCHEME_ERROR_OUT_OF_MEMORY;
+        else
+            scheme__environment_of(vm->regs[REG_ENV])->system =
+                vm->regs[REG_TEMP];
         vm->regs[REG_TEMP] = scheme_false();
     }
     if (s != SCHEME_OK) {

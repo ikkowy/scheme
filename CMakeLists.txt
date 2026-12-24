@@ -20,6 +20,7 @@ set(SCHEME_BUILTINS
     src/builtins_control.c
     src/builtins_number.c
     src/builtins_port.c
+    src/builtins_record.c
     src/builtins_text.c
     src/builtins_vector.c
 )
@@ -56,8 +57,10 @@ add_library(scheme_core STATIC
     src/printer.c
     src/procedure.c
     src/reader.c
+    src/record.c
     src/str.c
     src/symbol.c
+    src/syntax.c
     src/unicode_unistring.c
     src/value.c
     src/vector.c

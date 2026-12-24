@@ -19,6 +19,7 @@ bool scheme_make_environment(scheme_gc *gc, scheme_value *out)
     }
     scheme__gc_account(gc, idmap_memory_size(cells));
     env->cells = cells;
+    env->system = scheme_false();
     *out = scheme__value_of(&env->header);
     return true;
 }
@@ -50,6 +51,16 @@ bool scheme__environment_cell(scheme_gc *gc, scheme_value env,
         return false;
     scheme__gc_account(gc, idmap_memory_size(cells) - before);
     *out = v;
+    return true;
+}
+
+bool scheme__environment_find(scheme_value env, scheme_value symbol,
+                              scheme_value *out)
+{
+    uintptr_t cell;
+    if (!idmap_get(environment_of(env)->cells, symbol, &cell))
+        return false;
+    *out = cell;
     return true;
 }
 

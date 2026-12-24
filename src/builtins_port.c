@@ -413,7 +413,7 @@ static scheme_status path_of(scheme_vm *vm, scheme_value *args, char **out)
 static scheme_status open_file(scheme_vm *vm, scheme_value *args,
                                unsigned flags, scheme_value *result)
 {
-    char *path;
+    char *path = NULL;
     scheme_status s = path_of(vm, args, &path);
     if (s != SCHEME_OK)
         return s;
@@ -446,7 +446,7 @@ PRIMITIVE(p_open_binary_output_file)
 
 PRIMITIVE(p_file_exists_p)
 {
-    char *path;
+    char *path = NULL;
     scheme_status s = path_of(vm, args, &path);
     if (s != SCHEME_OK)
         return s;
@@ -460,7 +460,7 @@ PRIMITIVE(p_file_exists_p)
 
 PRIMITIVE(p_delete_file)
 {
-    char *path;
+    char *path = NULL;
     scheme_status s = path_of(vm, args, &path);
     if (s != SCHEME_OK)
         return s;
@@ -512,9 +512,9 @@ const scheme__builtin scheme__port_builtins[] = {
     { "write-shared", p_write_shared, 1, 2 },
     { "write-simple", p_write_simple, 1, 2 },
     { "display", p_display, 1, 2 },
-    { "current-input-port", p_current_input_port, 0, 0 },
-    { "current-output-port", p_current_output_port, 0, 0 },
-    { "current-error-port", p_current_error_port, 0, 0 },
+    { "%current-input-port", p_current_input_port, 0, 0 },
+    { "%current-output-port", p_current_output_port, 0, 0 },
+    { "%current-error-port", p_current_error_port, 0, 0 },
     { "%set-current-input-port!", p_set_current_input_port, 1, 1 },
     { "%set-current-output-port!", p_set_current_output_port, 1, 1 },
     { "%set-current-error-port!", p_set_current_error_port, 1, 1 },

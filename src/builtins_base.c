@@ -400,7 +400,7 @@ PRIMITIVE(p_list_tail)
 
 PRIMITIVE(p_list_ref)
 {
-    scheme_value l;
+    scheme_value l = scheme_false();
     scheme_status s = tail_of(vm, args, &l);
     if (s == SCHEME_OK && !scheme_is_pair(l))
         s = scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
@@ -411,7 +411,7 @@ PRIMITIVE(p_list_ref)
 
 PRIMITIVE(p_list_set)
 {
-    scheme_value l;
+    scheme_value l = scheme_false();
     scheme_status s = tail_of(vm, args, &l);
     if (s == SCHEME_OK && !scheme_is_pair(l))
         s = scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);

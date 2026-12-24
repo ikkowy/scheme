@@ -99,10 +99,14 @@ typedef enum {
     SCHEME_TYPE_VALUES,
     SCHEME_TYPE_ERROR_OBJECT,
     SCHEME_TYPE_ENVIRONMENT,
+    SCHEME_TYPE_RECORD_TYPE,
+    SCHEME_TYPE_RECORD,
     /* Internal objects of the compiler and the virtual machine. */
     SCHEME_TYPE_CODE,
     SCHEME_TYPE_BOX,
-    SCHEME_TYPE_CELL
+    SCHEME_TYPE_CELL,
+    SCHEME_TYPE_IDENTIFIER,
+    SCHEME_TYPE_MACRO
 } scheme_type;
 
 /* Header of every heap object. */

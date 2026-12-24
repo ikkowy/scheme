@@ -1,4 +1,4 @@
-;;; Standard procedures that call procedures, written with the core forms.
+;;; Standard procedures that call procedures, and the standard macros.
 ;;; Names starting with % are internal.
 
 (define (call-with-values producer consumer)
@@ -198,8 +198,299 @@
 
 (define (with-input-from-file name thunk)
   (%with-port (open-input-file name) %set-current-input-port!
-              current-input-port thunk))
+              %current-input-port thunk))
 
 (define (with-output-to-file name thunk)
   (%with-port (open-output-file name) %set-current-output-port!
-              current-output-port thunk))
+              %current-output-port thunk))
+;; Parameters. A parameter called with the key gives its converter and
+;; a procedure that sets its value.
+
+(define %parameter-key (list 'parameter))
+
+(define (%make-parameter get set convert)
+  (lambda args
+    (cond ((null? args) (get))
+          ((eq? (car args) %parameter-key) (cons convert set))
+          (else (error "parameter: expected 0 arguments, got" args)))))
+
+(define (make-parameter value . converter)
+  (let* ((convert (if (null? converter) (lambda (x) x) (car converter)))
+         (value (convert value)))
+    (%make-parameter (lambda () value)
+                     (lambda (new) (set! value new))
+                     convert)))
+
+(define current-input-port
+  (%make-parameter %current-input-port %set-current-input-port!
+                   (lambda (x) x)))
+
+(define current-output-port
+  (%make-parameter %current-output-port %set-current-output-port!
+                   (lambda (x) x)))
+
+(define current-error-port
+  (%make-parameter %current-error-port %set-current-error-port!
+                   (lambda (x) x)))
+
+(define (%parameterize params values thunk)
+  (let* ((access (map (lambda (p) (p %parameter-key)) params))
+         (inner (map (lambda (a v) ((car a) v)) access values)))
+    (define (swap!)
+      (let ((outer (map (lambda (p) (p)) params)))
+        (for-each (lambda (a v) ((cdr a) v)) access inner)
+        (set! inner outer)))
+    (dynamic-wind swap! thunk swap!)))
+
+(define-syntax parameterize
+  (syntax-rules ()
+    ((_ () body ...) (let () body ...))
+    ((_ ((param value) ...) body ...)
+     (%parameterize (list param ...) (list value ...)
+                    (lambda () body ...)))))
+
+;; Multiple values.
+
+(define-syntax let-values
+  (syntax-rules ()
+    ((_ (binding ...) body0 body1 ...)
+     (let-values "bind" (binding ...) () (let () body0 body1 ...)))
+    ((_ "bind" () tmps body)
+     (let tmps body))
+    ((_ "bind" ((b0 e0) binding ...) tmps body)
+     (let-values "mktmp" b0 e0 () (binding ...) tmps body))
+    ((_ "mktmp" () e0 args bindings tmps body)
+     (call-with-values
+       (lambda () e0)
+       (lambda args (let-values "bind" bindings tmps body))))
+    ((_ "mktmp" (a . b) e0 (arg ...) bindings (tmp ...) body)
+     (let-values "mktmp" b e0 (arg ... x) bindings (tmp ... (a x)) body))
+    ((_ "mktmp" a e0 (arg ...) bindings (tmp ...) body)
+     (call-with-values
+       (lambda () e0)
+       (lambda (arg ... . x)
+         (let-values "bind" bindings (tmp ... (a x)) body))))))
+
+(define-syntax let*-values
+  (syntax-rules ()
+    ((_ () body0 body1 ...) (let () body0 body1 ...))
+    ((_ (binding0 binding1 ...) body0 body1 ...)
+     (let-values (binding0) (let*-values (binding1 ...) body0 body1 ...)))))
+
+(define-syntax define-values
+  (syntax-rules ()
+    ((_ () expr)
+     (define dummy (call-with-values (lambda () expr) (lambda args #f))))
+    ((_ (var) expr)
+     (define var expr))
+    ((_ (var0 var1 ... varn) expr)
+     (begin
+       (define var0 (call-with-values (lambda () expr) list))
+       (define var1 (let ((v (cadr var0))) (set-cdr! var0 (cddr var0)) v))
+       ...
+       (define varn (let ((v (cadr var0))) (set! var0 (car var0)) v))))
+    ((_ (var0 var1 ... . varn) expr)
+     (begin
+       (define var0 (call-with-values (lambda () expr) list))
+       (define var1 (let ((v (cadr var0))) (set-cdr! var0 (cddr var0)) v))
+       ...
+       (define varn (let ((v (cdr var0))) (set! var0 (car var0)) v))))
+    ((_ var expr)
+     (define var (call-with-values (lambda () expr) list)))))
+
+(define (%case-lambda procs)
+  (lambda args
+    (let ((n (length args)))
+      (let loop ((ps procs))
+        (cond ((null? ps) (error "case-lambda: no clause takes" n))
+              ((%arity-accepts? (car ps) n) (apply (car ps) args))
+              (else (loop (cdr ps))))))))
+
+(define-syntax case-lambda
+  (syntax-rules ()
+    ((_ (formals body0 body1 ...) ...)
+     (%case-lambda (list (lambda formals body0 body1 ...) ...)))))
+
+;; Exceptions.
+
+(define-syntax %guard-aux
+  (syntax-rules (else =>)
+    ((_ reraise (else result1 result2 ...))
+     (begin result1 result2 ...))
+    ((_ reraise (test => result))
+     (let ((temp test))
+       (if temp (result temp) reraise)))
+    ((_ reraise (test => result) clause1 clause2 ...)
+     (let ((temp test))
+       (if temp (result temp) (%guard-aux reraise clause1 clause2 ...))))
+    ((_ reraise (test))
+     (or test reraise))
+    ((_ reraise (test) clause1 clause2 ...)
+     (let ((temp test))
+       (if temp temp (%guard-aux reraise clause1 clause2 ...))))
+    ((_ reraise (test result1 result2 ...))
+     (if test (begin result1 result2 ...) reraise))
+    ((_ reraise (test result1 result2 ...) clause1 clause2 ...)
+     (if test
+         (begin result1 result2 ...)
+         (%guard-aux reraise clause1 clause2 ...)))))
+
+(define-syntax guard
+  (syntax-rules ()
+    ((_ (var clause ...) e1 e2 ...)
+     ((call/cc
+        (lambda (guard-k)
+          (with-exception-handler
+            (lambda (condition)
+              ((call/cc
+                 (lambda (handler-k)
+                   (guard-k
+                     (lambda ()
+                       (let ((var condition))
+                         (%guard-aux
+                           (handler-k
+                             (lambda () (raise-continuable condition)))
+                           clause ...))))))))
+            (lambda ()
+              (call-with-values
+                (lambda () e1 e2 ...)
+                (lambda args
+                  (guard-k (lambda () (apply values args)))))))))))))
+
+;; Records.
+
+(define (%record-constructor type fields name)
+  (let ((indices (map (lambda (f) (%record-field-index type f)) fields))
+        (n (length fields)))
+    (lambda args
+      (if (= (length args) n)
+          (let ((record (%make-record type)))
+            (for-each (lambda (i x) (%record-set! record i x)) indices args)
+            record)
+          (error (string-append (symbol->string name)
+                                ": wrong number of arguments")
+                 args)))))
+
+(define (%record-predicate type)
+  (lambda (obj) (%record? obj type)))
+
+(define (%record-accessor type field name)
+  (let ((i (%record-field-index type field)))
+    (lambda (record)
+      (if (%record? record type)
+          (%record-ref record i)
+          (error (string-append (symbol->string name)
+                                ": wrong type of argument")
+                 record)))))
+
+(define (%record-modifier type field name)
+  (let ((i (%record-field-index type field)))
+    (lambda (record value)
+      (if (%record? record type)
+          (%record-set! record i value)
+          (error (string-append (symbol->string name)
+                                ": wrong type of argument")
+                 record)))))
+
+(define-syntax %define-record-field
+  (syntax-rules ()
+    ((_ type field)
+     (begin))
+    ((_ type field accessor)
+     (define accessor (%record-accessor type 'field 'accessor)))
+    ((_ type field accessor modifier)
+     (begin
+       (define accessor (%record-accessor type 'field 'accessor))
+       (define modifier (%record-modifier type 'field 'modifier))))))
+
+(define-syntax define-record-type
+  (syntax-rules ()
+    ((_ type #f predicate (field . procedures) ...)
+     (begin
+       (define type (%make-record-type 'type '(field ...)))
+       (define predicate (%record-predicate type))
+       (%define-record-field type field . procedures)
+       ...))
+    ((_ type (constructor argument ...) predicate (field . procedures) ...)
+     (begin
+       (define type (%make-record-type 'type '(field ...)))
+       (define constructor
+         (%record-constructor type '(argument ...) 'constructor))
+       (define predicate (%record-predicate type))
+       (%define-record-field type field . procedures)
+       ...))))
+
+;; Promises. A promise holds a pair (done? . value) that promises made by
+;; delay-force share once one forces the other.
+
+(define %promise-type (%make-record-type 'promise '(state)))
+
+(define (%make-promise done? value)
+  (let ((promise (%make-record %promise-type)))
+    (%record-set! promise 0 (cons done? value))
+    promise))
+
+(define (promise? obj)
+  (%record? obj %promise-type))
+
+(define (make-promise obj)
+  (if (promise? obj) obj (%make-promise #t obj)))
+
+(define-syntax delay-force
+  (syntax-rules ()
+    ((_ expression) (%make-promise #f (lambda () expression)))))
+
+(define-syntax delay
+  (syntax-rules ()
+    ((_ expression) (delay-force (%make-promise #t expression)))))
+
+(define (force promise)
+  (if (promise? promise)
+      (let loop ()
+        (let ((state (%record-ref promise 0)))
+          (if (car state)
+              (cdr state)
+              (let* ((next ((cdr state)))
+                     (state (%record-ref promise 0)))
+                (unless (car state)
+                  (let ((next-state (%record-ref next 0)))
+                    (set-car! state (car next-state))
+                    (set-cdr! state (cdr next-state))
+                    (%record-set! next 0 state)))
+                (loop)))))
+      promise))
+
+;; Features.
+
+(define (features)
+  (list 'r7rs 'exact-closed 'exact-complex 'ieee-float 'full-unicode
+        'ratios))
+
+(define-syntax cond-expand
+  (syntax-rules (and or not else library scheme r7rs exact-closed
+                 exact-complex ieee-float full-unicode ratios)
+    ((_) (begin))
+    ((_ (else body ...)) (begin body ...))
+    ((_ ((and) body ...) more ...) (begin body ...))
+    ((_ ((and req1 req2 ...) body ...) more ...)
+     (cond-expand
+       (req1 (cond-expand ((and req2 ...) body ...) more ...))
+       more ...))
+    ((_ ((or) body ...) more ...) (cond-expand more ...))
+    ((_ ((or req1 req2 ...) body ...) more ...)
+     (cond-expand
+       (req1 (begin body ...))
+       (else (cond-expand ((or req2 ...) body ...) more ...))))
+    ((_ ((not req) body ...) more ...)
+     (cond-expand
+       (req (cond-expand more ...))
+       (else body ...)))
+    ((_ ((library (scheme . name)) body ...) more ...) (begin body ...))
+    ((_ ((library name) body ...) more ...) (cond-expand more ...))
+    ((_ (r7rs body ...) more ...) (begin body ...))
+    ((_ (exact-closed body ...) more ...) (begin body ...))
+    ((_ (exact-complex body ...) more ...) (begin body ...))
+    ((_ (ieee-float body ...) more ...) (begin body ...))
+    ((_ (full-unicode body ...) more ...) (begin body ...))
+    ((_ (ratios body ...) more ...) (begin body ...))
+    ((_ (feature body ...) more ...) (cond-expand more ...))))

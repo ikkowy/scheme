@@ -4,6 +4,8 @@
 #include "idmap.h"
 #include "number_text.h"
 #include "procedure.h"
+#include "record.h"
+#include "syntax.h"
 #include "str.h"
 #include "symbol.h"
 #include "vector.h"
@@ -255,6 +257,36 @@ static void write_atom(output *o, scheme_value v, bool display)
         break;
     case SCHEME_TYPE_CELL:
         emit_string(o, "#<cell>");
+        break;
+    case SCHEME_TYPE_RECORD_TYPE:
+        emit_string(o, "#<record-type>");
+        break;
+    case SCHEME_TYPE_RECORD: {
+        scheme_value type = scheme__record_of(v)->type;
+        size_t len;
+        const uint8_t *name = scheme_symbol_name_utf8(
+            scheme__record_type_of(type)->name, &len);
+        /* A type named <point> makes records written as #<point>. */
+        if (len > 2 && name[0] == '<' && name[len - 1] == '>') {
+            name++;
+            len -= 2;
+        }
+        emit_string(o, "#<");
+        emit(o, (const char *)name, len);
+        emit_string(o, ">");
+        break;
+    }
+    case SCHEME_TYPE_IDENTIFIER: {
+        size_t len;
+        const uint8_t *name =
+            scheme_symbol_name_utf8(scheme__identifier_symbol(v), &len);
+        emit_string(o, "#<identifier ");
+        emit(o, (const char *)name, len);
+        emit_string(o, ">");
+        break;
+    }
+    case SCHEME_TYPE_MACRO:
+        emit_string(o, "#<macro>");
         break;
     case SCHEME_TYPE_PAIR:
     case SCHEME_TYPE_VECTOR:

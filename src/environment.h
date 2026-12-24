@@ -14,6 +14,8 @@
 typedef struct {
     scheme__object header;
     idmap *cells;               /* symbol to cell */
+    /* Where the standard procedures live unchanged; #f for this one. */
+    scheme_value system;
 } scheme__environment;
 
 typedef struct {
@@ -45,6 +47,16 @@ bool scheme_make_environment(scheme_gc *gc, scheme_value *out);
  */
 bool scheme__environment_cell(scheme_gc *gc, scheme_value env,
                               scheme_value symbol, scheme_value *out);
+
+static inline scheme__environment *scheme__environment_of(scheme_value v)
+{
+    assert(scheme_is_environment(v));
+    return (scheme__environment *)scheme__object_of(v);
+}
+
+/** The cell of a variable if there is one, bound or not. */
+bool scheme__environment_find(scheme_value env, scheme_value symbol,
+                              scheme_value *out);
 
 /** @return false if memory is exhausted. */
 bool scheme_environment_define(scheme_gc *gc, scheme_value env,

@@ -877,6 +877,437 @@ static void test_deep_nesting(void)
     free(text);
 }
 
+static void test_derived_forms(void)
+{
+    EVAL("(let ((x 1) (y 2)) (+ x y))", "3");
+    EVAL("(let () 5)", "5");
+    EVAL("(let ((x 1)) (define y 2) (+ x y))", "3");
+    EVAL("(let loop ((i 0) (acc '())) (if (= i 3) acc"
+         " (loop (+ i 1) (cons i acc))))", "(2 1 0)");
+    EVAL("(let* ((x 1) (y (+ x 1))) (list x y))", "(1 2)");
+    EVAL("(let* () 7)", "7");
+    EVAL("(letrec ((ev? (lambda (n) (if (= n 0) #t (od? (- n 1)))))"
+         " (od? (lambda (n) (if (= n 0) #f (ev? (- n 1))))))"
+         " (ev? 100))", "#t");
+    EVAL("(letrec* ((a 1) (b (+ a 1))) (list a b))", "(1 2)");
+    EVAL("(cond ((assv 2 '((1 . a) (2 . b))) => cdr) (else 'no))", "b");
+    EVAL("(cond (#f 1) ((+ 1 1)) (else 3))", "2");
+    EVAL("(cond (#f 1) (else 2 3))", "3");
+    EVAL("(cond (#f 1))", "");
+    EVAL("(let ((else #f)) (cond (else 1)))", "");
+    EVAL("(case (* 2 3) ((2 3 5 7) 'prime) ((1 4 6 8 9) 'composite))",
+         "composite");
+    EVAL("(case 'x ((a) 1) (else 2))", "2");
+    EVAL("(case 9 ((1) 'a) (else => (lambda (x) (* x 2))))", "18");
+    EVAL("(case 1 ((1) => (lambda (x) (+ x 1))))", "2");
+    EVAL("(case 5 ((1) 'a))", "");
+    EVAL("(and 1 2 3)", "3");
+    EVAL("(and 1 #f 3)", "#f");
+    EVAL("(and)", "#t");
+    EVAL("(or #f 5)", "5");
+    EVAL("(or #f #f)", "#f");
+    EVAL("(or)", "#f");
+    EVAL("(let ((temp 1)) (or #f temp))", "1");
+    EVAL("(when (> 1 0) 'a 'b)", "b");
+    EVAL("(when #f 'a)", "");
+    EVAL("(unless #f 'a 'b)", "b");
+    EVAL("(unless #t 'a)", "");
+    EVAL("(do ((i 0 (+ i 1)) (s 0 (+ s i))) ((= i 5) s))", "10");
+    EVAL("(do ((vec (make-vector 5)) (i 0 (+ i 1))) ((= i 5) vec)"
+         " (vector-set! vec i i))", "#(0 1 2 3 4)");
+    EVAL("(do ((i 0 (+ i 1))) ((= i 3)))", "");
+    EVAL("(define (count n) (do ((i 0 (+ i 1))) ((= i n) i))) (count 100000)",
+         "100000");
+    EVAL("(let ((if list)) (when #t 1))", "1");
+    EVAL("(let ((memv #f)) (case 1 ((1) 'one)))", "one");
+}
+
+static void test_derived_errors(void)
+{
+    EVAL("(let ((x)) x)", "1:8: syntax error: bad let: (x)");
+    EVAL("(let x)", "1:1: syntax error: bad let: (let x)");
+    EVAL("(let* x 1)", "1:1: syntax error: bad let*: (let* x 1)");
+    EVAL("(letrec ((1 2)) 3)", "1:11: syntax error: bad letrec: (1 2)");
+    EVAL("(letrec ((a 1) (a 2)) a)",
+         "1:1: syntax error: duplicate definition: (define a 2)");
+    EVAL("(cond)", "1:1: syntax error: bad cond: (cond)");
+    EVAL("(cond (else 1) (#t 2))",
+         "1:1: syntax error: bad cond clause: (else 1)");
+    EVAL("(cond ())", "1:1: syntax error: bad cond clause: ()");
+    EVAL("(case)", "1:1: syntax error: bad case: (case)");
+    EVAL("(case 1 (1 2))", "1:1: syntax error: bad case clause: (1 2)");
+    EVAL("(when)", "1:1: syntax error: bad conditional: (when)");
+    EVAL("(do ((i 0 1 2)) (#t))", "1:1: syntax error: bad do: (i 0 1 2)");
+    EVAL("(do () ())", "1:1: syntax error: bad do: (do () ())");
+    EVAL("(define (f) (g)\n  (let ((x 1 2)) x))",
+         "2:10: syntax error: bad let: (x 1 2)");
+    EVAL("let", "syntax error: keyword used as an expression: let");
+    EVAL("(define cond 1)",
+         "1:1: syntax error: cannot define a keyword: (define cond 1)");
+}
+
+static void test_quasiquote(void)
+{
+    EVAL("`(1 ,(+ 1 1) ,@(list 3 4))", "(1 2 3 4)");
+    EVAL("`(1 ,@'() 2)", "(1 2)");
+    EVAL("`(1 . ,(+ 1 1))", "(1 . 2)");
+    EVAL("`#(1 ,(+ 1 1) ,@(list 3))", "#(1 2 3)");
+    EVAL("`#(a b)", "#(a b)");
+    EVAL("`x", "x");
+    EVAL("`()", "()");
+    EVAL("(let ((name 'a)) `(list ,name ',name))",
+         "(list a (quote a))");
+    EVAL("`(a `(b ,(c ,(+ 1 2))))",
+         "(a (quasiquote (b (unquote (c 3)))))");
+    EVAL("`(a `(b ,,(+ 1 2)))", "(a (quasiquote (b (unquote 3))))");
+    EVAL("`(a `(b ,@(c ,@(list 1 2))))",
+         "(a (quasiquote (b (unquote-splicing (c 1 2)))))");
+    EVAL("(let ((x '(1 2))) `(,@x . 3))", "(1 2 . 3)");
+    EVAL("(let ((unquote list)) `(1 ,2))", "(1 (unquote 2))");
+    EVAL("(define (f) `(1 ,(car '(2)))) (eq? (f) (f))", "#f");
+    EVAL("(define (g) `(1 2)) (eq? (g) (g))", "#t");
+    EVAL("(define saved cons) (define (cons a b) 'mine)"
+         "(define r `(1 ,(+ 1 1))) (set! cons saved) r", "(1 2)");
+    EVAL("(quasiquote 1 2)",
+         "1:1: syntax error: bad quasiquotation: (quasiquote 1 2)");
+}
+
+static void test_macros(void)
+{
+    EVAL("(define-syntax swap! (syntax-rules () ((_ a b)"
+         " (let ((tmp a)) (set! a b) (set! b tmp)))))"
+         "(define tmp 1) (define other 2) (swap! tmp other)"
+         "(list tmp other)", "(2 1)");
+    EVAL("(define-syntax my-or (syntax-rules () ((_) #f) ((_ e) e)"
+         " ((_ e r ...) (let ((t e)) (if t t (my-or r ...))))))"
+         "(let ((t 5)) (my-or #f t))", "5");
+    EVAL("(define-syntax my-list (syntax-rules () ((_ a ...) (list a ...))))"
+         "(let ((list vector)) (my-list 1 2))", "(1 2)");
+    EVAL("(define-syntax ten (syntax-rules () ((_) 10)))"
+         "(let ((ten (lambda () 5))) (ten))", "5");
+    EVAL("(define (f) (define-syntax two (syntax-rules () ((_) 2)))"
+         " (define x (two)) (+ x (two))) (f)", "4");
+    EVAL("(define y 1) (define (g y) (define-syntax get-y"
+         " (syntax-rules () ((_) y))) (get-y)) (g 7)", "7");
+    EVAL("(let ((x 'outer)) (let-syntax ((m (syntax-rules () ((_) x))))"
+         " (let ((x 'inner)) (m))))", "outer");
+    EVAL("(let-syntax ((foo (syntax-rules () ((_ x) (* x 10))))) (foo 4))",
+         "40");
+    EVAL("(let ((x 1)) (let-syntax ((x (syntax-rules () ((_) 2))))"
+         " (let-syntax ((y (syntax-rules () ((_) (x))))) (y))))", "2");
+    EVAL("(letrec-syntax ((ev? (syntax-rules () ((_) #t) ((_ x . r)"
+         " (od? . r)))) (od? (syntax-rules () ((_) #f) ((_ x . r)"
+         " (ev? . r))))) (list (ev? 1 2) (od? 1 2 3)))", "(#t #t)");
+    EVAL("(define-syntax while (syntax-rules () ((_ c body ...)"
+         " (let lp () (when c body ... (lp))))))"
+         "(define i 0) (while (< i 5) (set! i (+ i 1))) i", "5");
+    EVAL("(define-syntax def-getter (syntax-rules () ((_ name value)"
+         " (define (name) value)))) (def-getter get-five 5) (get-five)",
+         "5");
+    EVAL("(define-syntax def-macro (syntax-rules () ((_ name value)"
+         " (define-syntax name (syntax-rules () ((_) value))))))"
+         "(def-macro six 6) (six)", "6");
+    EVAL("(define-syntax my-let* (syntax-rules () ((_ () body ...)"
+         " (let () body ...)) ((_ ((x v) rest ...) body ...)"
+         " (let ((x v)) (my-let* (rest ...) body ...)))))"
+         "(my-let* ((a 1) (b (+ a 1))) (list a b))", "(1 2)");
+    EVAL("(define-syntax m (syntax-rules () ((_) 'm))) (m)", "m");
+    EVAL("(define-syntax q (syntax-rules () ((_ x) 'x))) (q (a #(b) \"c\"))",
+         "(a #(b) \"c\")");
+    EVAL("(define-syntax gen (syntax-rules () ((_) (let ((v 1)) v))))"
+         "(let ((v 2)) (+ (gen) v))", "3");
+    EVAL("(define-syntax m (syntax-rules () ((_) 1))) (define m 5) m", "5");
+    EVAL("(define-syntax m (syntax-rules () ((_) 1))) m",
+         "syntax error: keyword used as an expression: m");
+    EVAL("(define-syntax m (syntax-rules () ((_) 1))) (list m)",
+         "1:51: syntax error: keyword used as an expression: m");
+    EVAL("(begin (define-syntax seven (syntax-rules () ((_) 7))) (seven))",
+         "7");
+    EVAL("(eval '(let ((x 1)) (cond (x => list))))", "(1)");
+}
+
+static void test_ellipsis(void)
+{
+    EVAL("(define-syntax flat (syntax-rules () ((_ (a ...) ...)"
+         " '(a ... ...)))) (flat (1 2) (3) () (4 5))", "(1 2 3 4 5)");
+    EVAL("(define-syntax pairs (syntax-rules () ((_ (a b ...) ...)"
+         " '((a . (b ...)) ...)))) (pairs (1 2 3) (4))",
+         "((1 2 3) (4))");
+    EVAL("(define-syntax tail (syntax-rules () ((_ a ... b c)"
+         " '(b c (a ...))))) (tail 1 2 3 4)", "(3 4 (1 2))");
+    EVAL("(tail 1 2)", "(1 2 ())");
+    EVAL("(define-syntax dot (syntax-rules () ((_ a ... . r) '((a ...) r))))"
+         "(list (dot 1 2 . 3) (dot 1 2))", "(((1 2) 3) ((1 2) ()))");
+    EVAL("(define-syntax vec (syntax-rules () ((_ #(a ... b)) '(b a ...))))"
+         "(vec #(1 2 3))", "(3 1 2)");
+    EVAL("(define-syntax tovec (syntax-rules () ((_ a ...) #(a ... 0))))"
+         "(tovec 1 2)", "#(1 2 0)");
+    EVAL("(define-syntax esc (syntax-rules () ((_ a) '(a (... ...)))))"
+         "(esc 1)", "(1 ...)");
+    EVAL("(define-syntax esc2 (syntax-rules () ((_ a) '(... (a ...)))))"
+         "(esc2 1)", "(1 ...)");
+    EVAL("(define-syntax be-like-begin (syntax-rules () ((_ name)"
+         " (define-syntax name (syntax-rules () ((_ e (... ...))"
+         " (begin e (... ...))))))))"
+         "(be-like-begin seq) (seq 1 2 3)", "3");
+    EVAL("(define-syntax my-elli (syntax-rules ::: () ((_ a :::)"
+         " '(a ::: ...)))) (my-elli 1 2)", "(1 2 ...)");
+    EVAL("(define-syntax lit (syntax-rules (...) ((_ ...) 'dots)"
+         " ((_ x) 'other))) (list (lit ...) (lit 1))", "(dots other)");
+    EVAL("(define-syntax ign (syntax-rules () ((_ _ _ x) 'x))) (ign 1 2 3)",
+         "3");
+    EVAL("(define-syntax my-if (syntax-rules (then else)"
+         " ((_ c then t else e) (if c t e)))) (my-if #f then 1 else 2)",
+         "2");
+    EVAL("(let ((then 0)) (my-if #f then 1 else 2))",
+         "1:17: syntax error: no syntax rule matches:"
+         " (my-if #f then 1 else 2)");
+    EVAL("(define-syntax kw (syntax-rules () ((_ 1 \"s\" #\\c) 'yes)"
+         " ((_ . x) 'no))) (list (kw 1 \"s\" #\\c) (kw 1 \"t\" #\\c))",
+         "(yes no)");
+    EVAL("(define-syntax cross (syntax-rules () ((_ (a ...) (b ...))"
+         " '((a b ...) ...)))) (cross (1 2) (x y))",
+         "((1 x y) (2 x y))");
+}
+
+static void test_macro_errors(void)
+{
+    EVAL("(define-syntax m (syntax-rules () ((_ a) a)))\n(m)",
+         "2:1: syntax error: no syntax rule matches: (m)");
+    EVAL("(define-syntax m (syntax-rules () ((_ a ...) (a))))\n(m 1)",
+         "2:1: syntax error: pattern variable needs an ellipsis: a");
+    EVAL("(define-syntax m (syntax-rules () ((_ a) (a ...))))\n(m 1)",
+         "2:1: syntax error: no pattern variable before ellipsis: a");
+    EVAL("(define-syntax m (syntax-rules () ((_ (a ...) (b ...))"
+         " '((a b) ...))))\n(m (1 2) (3))",
+         "2:1: syntax error: sequences of different length: (a b)");
+    EVAL("(define-syntax m (syntax-rules () ((_ ... a) a)))",
+         "1:1: syntax error: misplaced ellipsis: (... a)");
+    EVAL("(define-syntax m (syntax-rules () ((_ a ... b ...) a)))",
+         "1:1: syntax error: misplaced ellipsis: (a ... b ...)");
+    EVAL("(define-syntax m (syntax-rules (1) ((_) 1)))",
+         "1:1: syntax error: literal is not an identifier:"
+         " (syntax-rules (1) ((_) 1))");
+    EVAL("(define-syntax m (syntax-rules () (_ 1)))",
+         "1:1: syntax error: bad syntax rule: (_ 1)");
+    EVAL("(define-syntax m (syntax-rules ()))\n(m)",
+         "2:1: syntax error: no syntax rule matches: (m)");
+    EVAL("(define-syntax m 5)",
+         "1:1: syntax error: bad macro transformer: 5");
+    EVAL("(define-syntax m)",
+         "1:1: syntax error: bad syntax definition: (define-syntax m)");
+    EVAL("(define-syntax if (syntax-rules () ((_) 1)))",
+         "1:1: syntax error: cannot define a keyword:"
+         " (define-syntax if (syntax-rules () ((_) 1)))");
+    EVAL("(syntax-rules () ((_) 1))",
+         "1:1: syntax error: syntax-rules outside of a macro definition:"
+         " (syntax-rules () ((_) 1))");
+    EVAL("(define-syntax m (syntax-rules () ((_) (lambda (1) 1))))\n(m)",
+         "2:1: syntax error: parameter is not an identifier:"
+         " (lambda (1) 1)");
+    EVAL("(define-syntax m (syntax-rules () ((_ x) (syntax-error"
+         " \"expected an identifier\" x))))\n(m 5)",
+         "2:1: syntax error: expected an identifier: (5)");
+    EVAL("(syntax-error \"just this\")",
+         "1:1: syntax error: just this: (syntax-error \"just this\")");
+    EVAL("(syntax-error 5)",
+         "1:1: syntax error: bad syntax-error: (syntax-error 5)");
+    EVAL("(define (f) 1 (define-syntax m (syntax-rules () ((_) 1))) 2)",
+         "1:15: syntax error: definition after expression:"
+         " (define-syntax m (syntax-rules () ((_) 1)))");
+    EVAL("(define-syntax def (syntax-rules () ((_ x) (define x 1))))"
+         "(define (f) 1 (def y) y)",
+         "1:73: syntax error: definition after expression: (define y 1)");
+    EVAL("(let () (define-syntax m (syntax-rules () ((_) 1))) (define m 2)"
+         " m)",
+         "1:53: syntax error: duplicate definition: (define m 2)");
+    EVAL("(let-syntax ((m 5)) 1)",
+         "1:1: syntax error: bad macro transformer: 5");
+    EVAL("(let-syntax (m) 1)", "1:1: syntax error: bad syntax binding: m");
+    EVAL("(guard (e (#t (error-object-message e)))"
+         " (eval '(let ((x)) x)))", "\"bad let\"");
+}
+
+static void test_deep_expansion(void)
+{
+    /* A long list through an ellipsis and a deep recursive expansion. */
+    size_t n = 100000;
+    char *text = malloc(n * 2 + 128);
+    CHECK(text != NULL);
+    strcpy(text, "(define-syntax count (syntax-rules () ((_ a ...)"
+                 " (length '(a ...))))) (count");
+    char *t = text + strlen(text);
+    for (size_t k = 0; k < n; k++) {
+        *t++ = ' ';
+        *t++ = 'x';
+    }
+    strcpy(t, ")");
+    EVAL(text, "100000");
+    free(text);
+
+    char *deep = nested("(m ", "1", ")", 20000);
+    char *program = malloc(strlen(deep) + 128);
+    CHECK(program != NULL);
+    sprintf(program, "(define-syntax m (syntax-rules () ((_ x) (+ x 1))))"
+                     " %s", deep);
+    EVAL(program, "20001");
+    free(program);
+    free(deep);
+
+    EVAL("(define-syntax down (syntax-rules () ((_) 0) ((_ x . r)"
+         " (+ 1 (down . r))))) (down a b c d e f g h i j)", "10");
+    char *quoted = nested("(", "x", ")", 100000);
+    char *qtext = malloc(strlen(quoted) + 128);
+    CHECK(qtext != NULL);
+    sprintf(qtext, "(define-syntax q (syntax-rules () ((_ x) 'x)))"
+                   " (pair? (q %s))", quoted);
+    EVAL(qtext, "#t");
+    free(qtext);
+    free(quoted);
+}
+
+static void test_standard_macros(void)
+{
+    EVAL("(let-values (((a b) (values 1 2)) ((c . d) (values 3 4 5)))"
+         " (list a b c d))", "(1 2 3 (4 5))");
+    EVAL("(let-values ((all (values 1 2))) all)", "(1 2)");
+    EVAL("(let ((a 'outer)) (let-values (((a) (values 1)) ((b) (values a)))"
+         " (list a b)))", "(1 outer)");
+    EVAL("(let*-values (((a) (values 1)) ((b) (values (+ a 1)))) (list a b))",
+         "(1 2)");
+    EVAL("(define-values (p q . r) (values 1 2 3 4)) (list p q r)",
+         "(1 2 (3 4))");
+    EVAL("(define-values (u v w) (values 1 2 3)) (list u v w)", "(1 2 3)");
+    EVAL("(define-values all (values 1 2)) all", "(1 2)");
+    EVAL("(define (f) (define-values (a b) (values 1 2)) (+ a b)) (f)", "3");
+    EVAL("(define plus (case-lambda ((x) x) ((x y) (+ x y))"
+         " ((x . rest) (apply + x rest))))"
+         "(list (plus 1) (plus 1 2) (plus 1 2 3))", "(1 3 6)");
+    EVAL("((case-lambda ((x) x)))", "error: case-lambda: no clause takes 0");
+    EVAL("(define saved call-with-values)"
+         "(define (call-with-values producer consumer) 'mine)"
+         "(define r (let-values (((a b) (values 1 2))) (list a b)))"
+         "(set! call-with-values saved) r", "(1 2)");
+    EVAL("(define-syntax my-begin (syntax-rules () ((_ e ...)"
+         " ((lambda () e ...))))) (my-begin 1 2)", "2");
+}
+
+static void test_guard(void)
+{
+    EVAL("(guard (e (#t (list 'caught e))) (raise 'boom))", "(caught boom)");
+    EVAL("(guard (e ((string? e) 'str) ((symbol? e) => list))"
+         " (raise 'oops))", "(#t)");
+    EVAL("(guard (e ((error-object? e) (error-object-message e)))"
+         " (error \"bad thing\" 1))", "\"bad thing\"");
+    EVAL("(guard (e (else 'other)) (car 1))", "other");
+    EVAL("(guard (e ((string? e) 'no)) (raise 42))", "raised: 42");
+    EVAL("(with-exception-handler (lambda (e) 10) (lambda ()"
+         " (guard (e ((string? e) 'no)) (+ 1 (raise-continuable 5)))))",
+         "11");
+    EVAL("(guard (e (#t 'x)) 1 2)", "2");
+    EVAL("(guard (e (#t 'x)) (values 1 2))", "1 2");
+    EVAL("(guard (e ((assq 'a e) => cdr) ((assq 'b e)))"
+         " (raise (list (cons 'a 42))))", "42");
+    EVAL("(guard (e ((assq 'a e) => cdr) ((assq 'b e)))"
+         " (raise (list (cons 'b 23))))", "(b . 23)");
+    EVAL("(define trail '()) (guard (e (#t (set! trail (cons 'handled"
+         " trail)))) (dynamic-wind (lambda () (set! trail (cons 'in trail)))"
+         " (lambda () (raise 'x)) (lambda () (set! trail (cons 'out"
+         " trail))))) trail", "(handled out in)");
+    EVAL("(define (loop n) (if (= n 0) 'done (guard (e (#t (loop (- n 1))))"
+         " (raise n)))) (loop 1000)", "done");
+}
+
+static void test_parameters(void)
+{
+    EVAL("(define p (make-parameter 10 (lambda (x) (* x 2)))) (p)", "20");
+    EVAL("(parameterize ((p 3)) (p))", "6");
+    EVAL("(p)", "20");
+    EVAL("(define q (make-parameter 1))"
+         "(parameterize ((p 1) (q 2)) (list (p) (q)))", "(2 2)");
+    EVAL("(parameterize () 5)", "5");
+    EVAL("(define k #f) (define log '())"
+         "(parameterize ((q 'inner)) (call/cc (lambda (c) (set! k c)))"
+         " (set! log (cons (q) log)))"
+         "(if (< (length log) 2) (k 'again)) (list (q) log)",
+         "(1 (inner inner))");
+    EVAL("(guard (e (#t (q))) (parameterize ((q 'x)) (raise 'oops)))", "1");
+    EVAL("(define out (open-output-string))"
+         "(parameterize ((current-output-port out)) (display \"hi\")"
+         " (write 'there))"
+         "(get-output-string out)", "\"hithere\"");
+    EVAL("(output-port? (current-output-port))", "#t");
+    EVAL("(parameterize ((current-output-port 5)) 1)",
+         "error: %set-current-output-port!: wrong type of argument 5");
+    EVAL("(p 1)", "error: parameter: expected 0 arguments, got (1)");
+}
+
+static void test_records(void)
+{
+    EVAL("(define-record-type <point> (make-point x y) point?"
+         " (x point-x set-point-x!) (y point-y))"
+         "(define pt (make-point 1 2)) pt", "#<point>");
+    EVAL("(list (point? pt) (point? 5) (point-x pt) (point-y pt))",
+         "(#t #f 1 2)");
+    EVAL("(set-point-x! pt 10) (point-x pt)", "10");
+    EVAL("(point-x 5)", "error: point-x: wrong type of argument 5");
+    EVAL("(set-point-x! 'a 1)",
+         "error: set-point-x!: wrong type of argument a");
+    EVAL("(make-point 1)", "error: make-point: wrong number of arguments (1)");
+    EVAL("(define-record-type node (make-node value) node? (value node-value)"
+         " (next node-next set-node-next!))"
+         "(define n (make-node 1)) (list (node-value n) (node-next n))",
+         "(1 #f)");
+    EVAL("(define-record-type <empty> #f empty?) (empty? 1)", "#f");
+    EVAL("(define-record-type <point> (make-point x y) point? (x point-x)"
+         " (y point-y)) (point? pt)", "#f");
+    EVAL("(define (f) (define-record-type cell (make-cell v) cell?"
+         " (v cell-v)) (cell-v (make-cell 'inside))) (f)", "inside");
+    EVAL("(define-record-type thing (make-thing a b) thing? (a thing-a)"
+         " (b thing-b)) (equal? (make-thing 1 2) (make-thing 1 2))", "#f");
+}
+
+static void test_promises(void)
+{
+    EVAL("(define count 0) (define pr (delay (begin (set! count"
+         " (+ count 1)) 42))) (list (force pr) (force pr) count)",
+         "(42 42 1)");
+    EVAL("(promise? pr)", "#t");
+    EVAL("(promise? 5)", "#f");
+    EVAL("(force (make-promise 7))", "7");
+    EVAL("(force 8)", "8");
+    EVAL("(eq? pr (make-promise pr))", "#t");
+    EVAL("(define (stream-loop n) (delay-force (if (= n 0) (delay 'done)"
+         " (stream-loop (- n 1))))) (force (stream-loop 100000))", "done");
+    EVAL("(define x 5) (define p (delay (begin (set! x (+ x 1))"
+         " (if (> x 10) x (force p))))) (force p)", "11");
+    EVAL("(define r (delay (begin (set! count (+ count 1))"
+         " (if (> count x) count (force r))))) (set! x 5) (force r)", "6");
+    EVAL("(define c 0) (define q (delay (begin (set! c (+ c 1)) c)))"
+         "(define p (delay-force q)) (list (force p) (force q) c)",
+         "(1 1 1)");
+    EVAL("(define-syntax my-stream-cons (syntax-rules () ((_ a b)"
+         " (cons a (delay b))))) (define (ints n) (my-stream-cons n"
+         " (ints (+ n 1)))) (car (force (cdr (force (cdr (ints 0))))))", "2");
+}
+
+static void test_cond_expand(void)
+{
+    EVAL("(cond-expand (r7rs 'yes) (else 'no))", "yes");
+    EVAL("(cond-expand ((and r7rs (not foo)) 'ok) (else 'no))", "ok");
+    EVAL("(cond-expand ((or foo ratios) 'ok) (else 'no))", "ok");
+    EVAL("(cond-expand ((or foo bar) 'no) (else 'else))", "else");
+    EVAL("(cond-expand ((and) 'empty))", "empty");
+    EVAL("(cond-expand ((library (scheme base)) 'lib) (else 'no))", "lib");
+    EVAL("(cond-expand ((library (srfi 1)) 'lib) (else 'no))", "no");
+    EVAL("(cond-expand (foo (undefined syntax here)) (else 'skipped))",
+         "skipped");
+    EVAL("(cond-expand (full-unicode (define uni 'yes))) uni", "yes");
+    EVAL("(cond-expand (foo 1))", "");
+    EVAL("(memq 'r7rs (features))",
+         "(r7rs exact-closed exact-complex ieee-float full-unicode ratios)");
+}
+
 static void test_garbage(void)
 {
     /* Collections run while the machine allocates in many ways. */
@@ -986,6 +1417,19 @@ int main(void)
     test_ports();
     test_current_output();
     test_deep_nesting();
+    test_derived_forms();
+    test_derived_errors();
+    test_quasiquote();
+    test_macros();
+    test_ellipsis();
+    test_macro_errors();
+    test_deep_expansion();
+    test_standard_macros();
+    test_guard();
+    test_parameters();
+    test_records();
+    test_promises();
+    test_cond_expand();
     test_garbage();
     test_redefinition();
     test_apply_from_c();

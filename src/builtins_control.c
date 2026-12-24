@@ -35,6 +35,28 @@ PRIMITIVE(p_apply)
                                                  args[argc - 1]);
 }
 
+/* (%arity-accepts? proc n): whether proc can be called with n arguments. */
+PRIMITIVE(p_arity_accepts_p)
+{
+    size_t n;
+    scheme_status s = scheme__expect(vm, scheme_is_procedure(args[0]), 0);
+    if (s == SCHEME_OK)
+        s = scheme__index(vm, args, 1, SIZE_MAX, &n);
+    if (s != SCHEME_OK)
+        return s;
+    bool ok = true;
+    if (scheme__has_type(args[0], SCHEME_TYPE_CLOSURE)) {
+        const scheme__code *code =
+            scheme__code_of(scheme__closure_of(args[0])->code);
+        ok = code->rest ? n >= code->params : n == code->params;
+    } else if (scheme__has_type(args[0], SCHEME_TYPE_PRIMITIVE)) {
+        const scheme__primitive *p = scheme__primitive_of(args[0]);
+        ok = n >= p->min_args && n <= p->max_args;
+    }
+    *result = scheme_make_boolean(ok);
+    return SCHEME_OK;
+}
+
 PRIMITIVE(p_values)
 {
     return out_of_memory_unless(
@@ -221,6 +243,7 @@ PRIMITIVE(p_interaction_environment)
 const scheme__builtin scheme__control_builtins[] = {
     { "procedure?", p_procedure_p, 1, 1 },
     { "apply", p_apply, 2, ANY },
+    { "%arity-accepts?", p_arity_accepts_p, 2, 2 },
     { "values", p_values, 0, ANY },
     { "%apply-values", p_apply_values, 2, 2 },
     { "call-with-current-continuation", p_call_cc, 1, 1 },
