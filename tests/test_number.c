@@ -205,7 +205,7 @@ static void test_to_double(void)
     double dmax = DBL_MAX;
     scheme_value f = scheme_false();
     CHECK(scheme_make_flonum(gc, dmax, &f));
-    CHECK(scheme_exact(gc, f, &max));
+    CHECK(scheme_exact(gc, f, &max) == SCHEME_OK);
     CHECK(to_double(max) == DBL_MAX);
     CHECK(isinf(to_double(power_of_two(gc, 1024))));
     CHECK(isinf(to_double(power_of_two(gc, 5000))));
@@ -273,32 +273,32 @@ static void test_exact(void)
     scheme_value f = scheme_false(), e = scheme_false();
 
     CHECK(scheme_make_flonum(gc, 0.5, &f));
-    CHECK(scheme_exact(gc, f, &e));
+    CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
     check_ratnum(e, 1, 2);
     CHECK(scheme_make_flonum(gc, -0.0, &f));
-    CHECK(scheme_exact(gc, f, &e));
+    CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
     CHECK(scheme_is_eq(e, fix(0)));
     CHECK(scheme_make_flonum(gc, -3.0, &f));
-    CHECK(scheme_exact(gc, f, &e));
+    CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
     CHECK(scheme_is_eq(e, fix(-3)));
     CHECK(scheme_make_flonum(gc, 0.1, &f));
-    CHECK(scheme_exact(gc, f, &e));
+    CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
     CHECK(scheme_is_ratnum(e));
     CHECK_EQ_INT(scheme_fixnum_value(scheme_ratnum_numerator(e)),
                  3602879701896397);
     CHECK_EQ_INT(scheme_fixnum_value(scheme_ratnum_denominator(e)),
                  36028797018963968);
     CHECK(scheme_make_flonum(gc, 1e30, &f));
-    CHECK(scheme_exact(gc, f, &e));
+    CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
     check_bignum(e, "1000000000000000019884624838656");
     CHECK(scheme_make_flonum(gc, ldexp(1, -1074), &f));
-    CHECK(scheme_exact(gc, f, &e));
+    CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
     CHECK(scheme_is_eq(scheme_ratnum_numerator(e), fix(1)));
     CHECK(to_double(scheme_ratnum_denominator(e)) == ldexp(1, 1074));
 
     /* Exact numbers are returned as they are. */
     scheme_value r = rational(gc, fix(2), fix(3));
-    CHECK(scheme_exact(gc, r, &e));
+    CHECK(scheme_exact(gc, r, &e) == SCHEME_OK);
     CHECK(scheme_is_eq(e, r));
     scheme_gc_free(gc);
 }
@@ -307,27 +307,27 @@ static void test_inexact(void)
 {
     scheme_gc *gc = scheme_gc_new();
     scheme_value i = scheme_false();
-    CHECK(scheme_inexact(gc, rational(gc, fix(1), fix(4)), &i));
+    CHECK(scheme_inexact(gc, rational(gc, fix(1), fix(4)), &i) == SCHEME_OK);
     CHECK(scheme_is_flonum(i));
     CHECK(scheme_flonum_value(i) == 0.25);
-    CHECK(scheme_inexact(gc, fix(-7), &i));
+    CHECK(scheme_inexact(gc, fix(-7), &i) == SCHEME_OK);
     CHECK(scheme_flonum_value(i) == -7.0);
 
     scheme_value f = scheme_false(), same = scheme_false();
     CHECK(scheme_make_flonum(gc, 1.5, &f));
-    CHECK(scheme_inexact(gc, f, &same));
+    CHECK(scheme_inexact(gc, f, &same) == SCHEME_OK);
     CHECK(scheme_is_eq(same, f));
 
     scheme_value z = scheme_false();
     CHECK(scheme_make_rectangular(gc, rational(gc, fix(1), fix(2)), fix(-3),
                                   &z));
-    CHECK(scheme_inexact(gc, z, &i));
+    CHECK(scheme_inexact(gc, z, &i) == SCHEME_OK);
     CHECK(scheme_is_compnum(i) && !scheme_is_exact(i));
     CHECK(scheme_flonum_value(scheme_compnum_real(i)) == 0.5);
     CHECK(scheme_flonum_value(scheme_compnum_imag(i)) == -3.0);
 
     scheme_value back = scheme_false();
-    CHECK(scheme_exact(gc, i, &back));
+    CHECK(scheme_exact(gc, i, &back) == SCHEME_OK);
     CHECK(scheme_is_compnum(back) && scheme_is_exact(back));
     check_ratnum(scheme_compnum_real(back), 1, 2);
     CHECK(scheme_is_eq(scheme_compnum_imag(back), fix(-3)));
@@ -350,7 +350,7 @@ static void test_round_trip(void)
         tested++;
         scheme_value f = scheme_false(), e = scheme_false();
         CHECK(scheme_make_flonum(gc, x, &f));
-        CHECK(scheme_exact(gc, f, &e));
+        CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
         double y = NAN;
         CHECK(scheme_real_to_double(e, &y));
         /* -0.0 becomes exact 0 and comes back as 0.0. */
@@ -365,7 +365,7 @@ static void test_round_trip(void)
     for (size_t i = 0; i < sizeof(special) / sizeof(*special); i++) {
         scheme_value f = scheme_false(), e = scheme_false();
         CHECK(scheme_make_flonum(gc, special[i], &f));
-        CHECK(scheme_exact(gc, f, &e));
+        CHECK(scheme_exact(gc, f, &e) == SCHEME_OK);
         CHECK(same_double(to_double(e), special[i]));
     }
     scheme_gc_free(gc);

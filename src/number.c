@@ -89,6 +89,26 @@ static bool make_compnum(scheme_gc *gc, scheme_value real, scheme_value imag,
     return true;
 }
 
+bool scheme__new_bigints(bigint **b, size_t count)
+{
+    bool ok = true;
+    for (size_t i = 0; i < count; i++) {
+        b[i] = bigint_new();
+        ok = ok && b[i] != NULL;
+    }
+    if (!ok)
+        scheme__free_bigints(b, count);
+    return ok;
+}
+
+void scheme__free_bigints(bigint **b, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        bigint_free(b[i]);
+        b[i] = NULL;
+    }
+}
+
 static uintmax_t gcd_uintmax(uintmax_t a, uintmax_t b)
 {
     while (b != 0) {
@@ -115,7 +135,7 @@ static bool make_ratnum_from_ints(scheme_gc *gc, intmax_t n, intmax_t d,
 }
 
 /* Copies an exact integer into b. */
-static bool to_bigint(scheme_value v, bigint *b)
+bool scheme__to_bigint(scheme_value v, bigint *b)
 {
     if (scheme_is_fixnum(v)) {
         bigint_set_int(b, scheme_fixnum_value(v));
@@ -130,7 +150,7 @@ static bool is_one(const bigint *b)
 }
 
 /* Reduces n/d to lowest terms with d > 0. */
-static bool reduce(bigint *n, bigint *d)
+bool scheme__reduce(bigint *n, bigint *d)
 {
     if (bigint_sign(d) < 0 && !(bigint_neg(n, n) && bigint_neg(d, d)))
         return false;
@@ -143,8 +163,8 @@ static bool reduce(bigint *n, bigint *d)
 }
 
 /* Builds the ratnum or integer n/d from reduced bigints, freeing both. */
-static bool make_rational_from_bigints(scheme_gc *gc, bigint *n, bigint *d,
-                                       scheme_value *out)
+bool scheme__make_rational_from_bigints(scheme_gc *gc, bigint *n, bigint *d,
+                                        scheme_value *out)
 {
     if (is_one(d)) {
         bigint_free(d);
@@ -188,13 +208,13 @@ bool scheme_make_rational(scheme_gc *gc, scheme_value numerator,
     }
 
     bigint *n = bigint_new(), *d = bigint_new();
-    if (n == NULL || d == NULL || !to_bigint(numerator, n)
-        || !to_bigint(denominator, d) || !reduce(n, d)) {
+    if (n == NULL || d == NULL || !scheme__to_bigint(numerator, n)
+        || !scheme__to_bigint(denominator, d) || !scheme__reduce(n, d)) {
         bigint_free(n);
         bigint_free(d);
         return false;
     }
-    return make_rational_from_bigints(gc, n, d, out);
+    return scheme__make_rational_from_bigints(gc, n, d, out);
 }
 
 bool scheme_make_flonum(scheme_gc *gc, double d, scheme_value *out)
@@ -212,7 +232,7 @@ bool scheme_make_flonum(scheme_gc *gc, double d, scheme_value *out)
  * Computes n/d as a correctly rounded double, for n >= 0 and d > 0, with
  * round half to even, including subnormal results and overflow to infinity.
  */
-static bool ratio_to_double(const bigint *n, const bigint *d, double *out)
+bool scheme__ratio_to_double(const bigint *n, const bigint *d, double *out)
 {
     if (bigint_sign(n) == 0) {
         *out = 0.0;
@@ -298,9 +318,9 @@ bool scheme_real_to_double(scheme_value v, double *out)
         denominator = scheme_ratnum_denominator(v);
     }
     bigint *n = bigint_new(), *d = bigint_new();
-    bool ok = n != NULL && d != NULL && to_bigint(numerator, n)
-              && to_bigint(denominator, d) && bigint_abs(n, n)
-              && ratio_to_double(n, d, out);
+    bool ok = n != NULL && d != NULL && scheme__to_bigint(numerator, n)
+              && scheme__to_bigint(denominator, d) && bigint_abs(n, n)
+              && scheme__ratio_to_double(n, d, out);
     bigint_free(n);
     bigint_free(d);
     if (ok && is_negative_integer(numerator))
@@ -309,7 +329,7 @@ bool scheme_real_to_double(scheme_value v, double *out)
 }
 
 /* Converts a finite double to the exact rational with the same value. */
-static bool double_to_exact(scheme_gc *gc, double x, scheme_value *out)
+bool scheme__double_to_exact(scheme_gc *gc, double x, scheme_value *out)
 {
     assert(isfinite(x));
     int e;
@@ -331,13 +351,14 @@ static bool double_to_exact(scheme_gc *gc, double x, scheme_value *out)
     bigint_set_int(n, mantissa);
     bigint_set_int(d, 1);
     bool ok = e >= 0 ? bigint_shift_left(n, n, (size_t)e)
-                     : bigint_shift_left(d, d, (size_t)-e) && reduce(n, d);
+                     : bigint_shift_left(d, d, (size_t)-e)
+                           && scheme__reduce(n, d);
     if (!ok) {
         bigint_free(n);
         bigint_free(d);
         return false;
     }
-    return make_rational_from_bigints(gc, n, d, out);
+    return scheme__make_rational_from_bigints(gc, n, d, out);
 }
 
 static bool real_to_inexact(scheme_gc *gc, scheme_value v, scheme_value *out)
@@ -372,14 +393,21 @@ bool scheme_make_rectangular(scheme_gc *gc, scheme_value real,
     return ok;
 }
 
-bool scheme_inexact(scheme_gc *gc, scheme_value z, scheme_value *out)
+static scheme_status status_of(bool ok)
 {
-    assert(scheme_is_number(z));
+    return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
+scheme_status scheme_inexact(scheme_gc *gc, scheme_value z,
+                             scheme_value *out)
+{
+    if (!scheme_is_number(z))
+        return SCHEME_ERROR_WRONG_TYPE;
     if (!scheme_is_compnum(z))
-        return real_to_inexact(gc, z, out);
+        return status_of(real_to_inexact(gc, z, out));
     if (!scheme_is_exact(z)) {
         *out = z;
-        return true;
+        return SCHEME_OK;
     }
 
     SCHEME_GC_PROTECT(gc, z);
@@ -390,28 +418,35 @@ bool scheme_inexact(scheme_gc *gc, scheme_value z, scheme_value *out)
               && make_compnum(gc, real, imag, out);
     SCHEME_GC_UNPROTECT(gc, real);
     SCHEME_GC_UNPROTECT(gc, z);
-    return ok;
+    return status_of(ok);
 }
 
-bool scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out)
+scheme_status scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out)
 {
-    assert(scheme_is_number(z));
+    if (!scheme_is_number(z))
+        return SCHEME_ERROR_WRONG_TYPE;
     if (scheme_is_exact(z)) {
         *out = z;
-        return true;
+        return SCHEME_OK;
     }
-    if (scheme_is_flonum(z))
-        return double_to_exact(gc, scheme_flonum_value(z), out);
+    if (scheme_is_flonum(z)) {
+        double x = scheme_flonum_value(z);
+        if (!isfinite(x))
+            return SCHEME_ERROR_OUT_OF_RANGE;
+        return status_of(scheme__double_to_exact(gc, x, out));
+    }
+    double re = scheme_flonum_value(scheme_compnum_real(z));
+    double im = scheme_flonum_value(scheme_compnum_imag(z));
+    if (!isfinite(re) || !isfinite(im))
+        return SCHEME_ERROR_OUT_OF_RANGE;
 
     SCHEME_GC_PROTECT(gc, z);
     scheme_value real = scheme_false(), imag = scheme_false();
     SCHEME_GC_PROTECT(gc, real);
-    bool ok = double_to_exact(gc, scheme_flonum_value(scheme_compnum_real(z)),
-                              &real)
-              && double_to_exact(
-                  gc, scheme_flonum_value(scheme_compnum_imag(z)), &imag)
+    bool ok = scheme__double_to_exact(gc, re, &real)
+              && scheme__double_to_exact(gc, im, &imag)
               && scheme_make_rectangular(gc, real, imag, out);
     SCHEME_GC_UNPROTECT(gc, real);
     SCHEME_GC_UNPROTECT(gc, z);
-    return ok;
+    return status_of(ok);
 }

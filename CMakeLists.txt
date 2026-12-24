@@ -15,12 +15,14 @@ if(SCHEME_SANITIZE)
 endif()
 
 add_library(scheme_core STATIC
+    src/arith.c
     src/bigint_tommath.c
     src/bytevector.c
     src/chainbuf.c
     src/gc.c
     src/lexer.c
     src/number.c
+    src/number_text.c
     src/str.c
     src/symbol.c
     src/unicode_unistring.c
@@ -77,3 +79,11 @@ add_test(NAME bigint COMMAND test_bigint)
 add_executable(test_number tests/test_number.c)
 target_link_libraries(test_number PRIVATE scheme_core m)
 add_test(NAME number COMMAND test_number)
+
+add_executable(test_arith tests/test_arith.c)
+target_link_libraries(test_arith PRIVATE scheme_core m)
+add_test(NAME arith COMMAND test_arith)
+
+add_executable(test_number_text tests/test_number_text.c)
+target_link_libraries(test_number_text PRIVATE scheme_core m)
+add_test(NAME number_text COMMAND test_number_text)

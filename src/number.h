@@ -140,19 +140,40 @@ bool scheme_make_rectangular(scheme_gc *gc, scheme_value real,
 bool scheme_real_to_double(scheme_value v, double *out);
 
 /**
- * Returns the inexact number nearest to z.
- *
- * @return false if memory is exhausted; *out is then unchanged.
+ * Returns the inexact number nearest to z. On failure *out is unchanged.
  */
-bool scheme_inexact(scheme_gc *gc, scheme_value z, scheme_value *out);
+scheme_status scheme_inexact(scheme_gc *gc, scheme_value z,
+                             scheme_value *out);
 
 /**
- * Returns the exact number with the same value as z, whose parts must be
- * finite.
- *
- * @return false if memory is exhausted; *out is then unchanged.
+ * Returns the exact number with the same value as z. Infinities and NaNs
+ * are out of range. On failure *out is unchanged.
  */
-bool scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out);
+scheme_status scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out);
+
+/* Building blocks for the arithmetic. */
+
+/** Allocates count bigints, or none if memory is exhausted. */
+bool scheme__new_bigints(bigint **b, size_t count);
+
+/** Frees count bigints, some of which may be NULL. */
+void scheme__free_bigints(bigint **b, size_t count);
+
+/** Copies an exact integer into b. */
+bool scheme__to_bigint(scheme_value v, bigint *b);
+
+/** Reduces n/d to lowest terms with d > 0. */
+bool scheme__reduce(bigint *n, bigint *d);
+
+/** Builds the number n/d from reduced bigints and frees both. */
+bool scheme__make_rational_from_bigints(scheme_gc *gc, bigint *n, bigint *d,
+                                        scheme_value *out);
+
+/** Computes n/d, for n >= 0 and d > 0, as a correctly rounded double. */
+bool scheme__ratio_to_double(const bigint *n, const bigint *d, double *out);
+
+/** Converts a finite double to the exact number with the same value. */
+bool scheme__double_to_exact(scheme_gc *gc, double x, scheme_value *out);
 
 /** The value of a bignum, which must not be modified. */
 static inline const bigint *scheme_bignum_value(scheme_value v)

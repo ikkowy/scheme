@@ -17,7 +17,8 @@
 typedef struct scheme_gc scheme_gc;
 
 typedef struct scheme__gc_root {
-    scheme_value *value;
+    scheme_value *values;
+    size_t count;
     struct scheme__gc_root *prev;
 } scheme__gc_root;
 
@@ -29,7 +30,14 @@ typedef struct scheme__gc_root {
  * in reverse order, before var goes out of scope.
  */
 #define SCHEME_GC_PROTECT(gc, var)                                         \
-    scheme__gc_root scheme__root_##var = { &(var), NULL };                 \
+    scheme__gc_root scheme__root_##var = { &(var), 1, NULL };              \
+    scheme__gc_push_root((gc), &scheme__root_##var)
+
+/** Registers every element of the array var, like SCHEME_GC_PROTECT. */
+#define SCHEME_GC_PROTECT_ARRAY(gc, var)                                   \
+    scheme__gc_root scheme__root_##var = {                                 \
+        (var), sizeof(var) / sizeof((var)[0]), NULL                        \
+    };                                                                     \
     scheme__gc_push_root((gc), &scheme__root_##var)
 
 #define SCHEME_GC_UNPROTECT(gc, var)                                       \

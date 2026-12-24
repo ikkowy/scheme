@@ -155,8 +155,10 @@ static void mark(scheme_gc *gc)
 {
     gc->mark_overflow = false;
     for (const scheme__gc_root *r = gc->roots; r != NULL; r = r->prev) {
-        mark_value(gc, *r->value);
-        drain_mark_stack(gc);
+        for (size_t i = 0; i < r->count; i++) {
+            mark_value(gc, r->values[i]);
+            drain_mark_stack(gc);
+        }
     }
 
     /* Marked objects whose children were lost are found by a heap scan. */

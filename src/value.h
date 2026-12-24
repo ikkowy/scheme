@@ -17,6 +17,18 @@
 
 typedef uintptr_t scheme_value;
 
+/** Outcome of an operation that can fail for more than one reason. */
+typedef enum {
+    SCHEME_OK,
+    SCHEME_ERROR_OUT_OF_MEMORY,
+    SCHEME_ERROR_WRONG_TYPE,
+    /* The argument has the right type but an unacceptable value. */
+    SCHEME_ERROR_OUT_OF_RANGE,
+    SCHEME_ERROR_DIVISION_BY_ZERO,
+    /* The result exists but is beyond what this implementation supports. */
+    SCHEME_ERROR_RESTRICTION
+} scheme_status;
+
 typedef struct scheme_gc scheme_gc;
 
 /*
