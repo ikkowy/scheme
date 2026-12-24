@@ -1,5 +1,4 @@
-/**
- * @file
+/*
  * Unicode facade.
  *
  * Hides the underlying Unicode library behind a small, stable interface.
