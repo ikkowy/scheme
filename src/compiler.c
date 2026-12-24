@@ -80,7 +80,10 @@ typedef struct node {
      * expressions of a sequence; operator and operands. */
     struct node **items;
     size_t count;
-    /* Code generation: a jump to patch, and the stack depth to restore. */
+    /*
+     * Code generation: a jump to patch, or for a lambda called in place the
+     * first slot of its variables; and the stack depth to restore.
+     */
     size_t jump;
     size_t depth;
 } node;
@@ -155,6 +158,8 @@ typedef enum {
     GEN_IF_DONE,
     GEN_SET_DONE,
     GEN_CALL_DONE,
+    GEN_INLINE_DONE,
+    GEN_LET_BIND,
     GEN_LAMBDA_DONE
 } gen_kind;
 
@@ -3137,6 +3142,32 @@ static scheme_status emit_load(builder *b, const binding *v,
     return emit_location(b, v);
 }
 
+/*
+ * The instruction that does a call inline, or -1: the operator is a global
+ * variable that holds a standard procedure that has one, for as many
+ * arguments.
+ */
+static int inline_op(const node *n)
+{
+    const node *f = n->items[0];
+    if (f->kind != NODE_GLOBAL)
+        return -1;
+    scheme_value v = scheme__cell_of(f->value)->value;
+    if (scheme_type_of(v) != SCHEME_TYPE_PRIMITIVE)
+        return -1;
+    int op = scheme__primitive_of(v)->op;
+    return op >= 0 && scheme__inline_argc((scheme__opcode)op) == n->count - 1
+               ? op
+               : -1;
+}
+
+/* Whether an inline call takes its second argument as a constant. */
+static bool has_constant_operand(const node *n)
+{
+    return scheme__has_constant_variant((scheme__opcode)inline_op(n))
+           && n->items[2]->kind == NODE_CONST;
+}
+
 static scheme_status push_gen(compiler *c, gen_kind kind, node *n,
                               builder *b, context ctx, builder *inner)
 {
@@ -3146,6 +3177,68 @@ static scheme_status push_gen(compiler *c, gen_kind kind, node *n,
         return SCHEME_ERROR_OUT_OF_MEMORY;
     c->gen_tasks[c->gen_count++] = (gen_task){ kind, n, b, ctx, inner };
     return SCHEME_OK;
+}
+
+/* Whether a call applies a lambda expression to as many arguments. */
+static bool is_let(const node *n)
+{
+    const node *f = n->items[0];
+    return f->kind == NODE_LAMBDA && !f->lambda->rest
+           && f->lambda->params == n->count - 1;
+}
+
+/*
+ * Generates a call of a lambda expression without a closure: its variables
+ * become slots of the frame it is called in, which runs its body.
+ */
+static scheme_status gen_let_start(compiler *c, node *n, builder *b,
+                                   context ctx)
+{
+    lambda *l = n->items[0]->lambda, *frame = b->lambda;
+    size_t first = frame->slots;
+    if (l->slots > SCHEME__OPERAND_MAX - first)
+        return SCHEME_ERROR_RESTRICTION;
+    for (binding *v = l->bindings; v != NULL; v = v->next) {
+        if (scheme_is_false(v->macro)) {
+            v->owner = frame;
+            v->slot += first;
+        }
+    }
+    frame->slots += l->slots;
+    n->jump = first;
+    scheme_status s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx, NULL);
+    if (s == SCHEME_OK)
+        s = push_gen(c, GEN_LET_BIND, n, b, ctx, NULL);
+    for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
+        s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE, NULL);
+    return s;
+}
+
+/*
+ * Moves the arguments into the slots and boxes the variables that need it.
+ * The other slots hold no value yet: entering a frame, also by a call of
+ * the procedure to itself, clears all of them.
+ */
+static scheme_status gen_let_bind(const gen_task *t)
+{
+    node *n = t->node;
+    builder *b = t->builder;
+    lambda *l = n->items[0]->lambda;
+    size_t first = n->jump, params = l->params;
+    scheme_status s = SCHEME_OK;
+    for (size_t k = params; s == SCHEME_OK && k-- > 0;)
+        s = emit(b, SCHEME__OP_SET_LOCAL, first + k, -1);
+    for (binding *v = l->bindings; v != NULL && s == SCHEME_OK;
+         v = v->next) {
+        if (!scheme_is_false(v->macro))
+            continue;
+        if (is_boxed(v))
+            s = emit(b,
+                     v->slot < first + params ? SCHEME__OP_BOX_LOCAL
+                                              : SCHEME__OP_NEW_BOX,
+                     v->slot, 0);
+    }
+    return s;
 }
 
 static scheme_status gen_lambda_start(compiler *c, node *n, builder *b,
@@ -3279,6 +3372,21 @@ static scheme_status gen_expression(compiler *c, const gen_task *t)
         }
         return SCHEME_OK;
     case NODE_CALL:
+        if (is_let(n))
+            return gen_let_start(c, n, b, ctx);
+        if (inline_op(n) >= 0) {
+            if ((s = push_gen(c, GEN_INLINE_DONE, n, b, ctx, NULL))
+                != SCHEME_OK)
+                return s;
+            /* A constant operand goes into the instruction. */
+            size_t last = has_constant_operand(n) ? n->count - 1 : n->count;
+            for (size_t k = last; k-- > 1;) {
+                if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b,
+                                  CONTEXT_VALUE, NULL)) != SCHEME_OK)
+                    return s;
+            }
+            return SCHEME_OK;
+        }
         if (ctx != CONTEXT_TAIL
             && (s = emit(b, SCHEME__OP_FRAME, 0, 3)) != SCHEME_OK)
             return s;
@@ -3364,6 +3472,34 @@ static scheme_status gen_step(compiler *c, const gen_task *t)
             s = emit(b, SCHEME__OP_POP, 0, -1);
         return s;
     }
+    case GEN_INLINE_DONE: {
+        size_t argc = n->count - 1, k;
+        if ((s = add_constant(b, n->items[0]->value, &k)) != SCHEME_OK
+            || (s = mark_position(b, n->position)) != SCHEME_OK)
+            return s;
+        bool constant = has_constant_operand(n);
+        size_t on_stack = constant ? argc - 1 : argc;
+        /* Room for the constant and for calling the variable instead. */
+        if (b->depth + 1 + SCHEME__INLINE_EXTRA > b->max_depth)
+            b->max_depth = b->depth + 1 + SCHEME__INLINE_EXTRA;
+        scheme__opcode op = (scheme__opcode)inline_op(n);
+        if (constant)
+            op = op - SCHEME__OP_ADD + SCHEME__OP_ADD_K;
+        size_t procedure, operand = 0;
+        if ((s = add_constant(b, scheme__cell_of(n->items[0]->value)->value,
+                              &procedure)) != SCHEME_OK
+            || (constant
+                && (s = add_constant(b, n->items[2]->value, &operand))
+                       != SCHEME_OK)
+            || (s = emit(b, op, k, 1 - (long)on_stack)) != SCHEME_OK
+            || (s = emit_word(b, (uint32_t)procedure)) != SCHEME_OK
+            || (constant && (s = emit_word(b, (uint32_t)operand))
+                                != SCHEME_OK))
+            return s;
+        return finish(b, t->context);
+    }
+    case GEN_LET_BIND:
+        return gen_let_bind(t);
     case GEN_LAMBDA_DONE:
         return gen_lambda_done(c, t);
     }

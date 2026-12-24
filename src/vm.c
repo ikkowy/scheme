@@ -4,12 +4,14 @@
 #include "bytecode.h"
 #include "environment.h"
 #include "error_object.h"
+#include "number.h"
 #include "port.h"
 #include "str.h"
 #include "symbol.h"
 #include "unicode.h"
 #include "vector.h"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,12 +90,6 @@ static void push(scheme_vm *vm, scheme_value v)
 {
     assert(SP < vm->stack_cap);
     STACK[SP++] = v;
-}
-
-static scheme_value pop(scheme_vm *vm)
-{
-    assert(SP > 0);
-    return STACK[--SP];
 }
 
 static scheme_value constant(const scheme__code *code, size_t k)
@@ -444,133 +440,566 @@ static scheme_status unassigned_error(scheme_vm *vm, scheme_value name)
     return raise_with(vm, "variable used before its definition", name);
 }
 
+/* The standard procedures that instructions do inline. */
+static const struct {
+    const char *name;
+    scheme__opcode op;
+} INLINE_OPS[] = {
+    { "+", SCHEME__OP_ADD },           { "-", SCHEME__OP_SUBTRACT },
+    { "*", SCHEME__OP_MULTIPLY },      { "=", SCHEME__OP_NUMBER_EQ },
+    { "<", SCHEME__OP_LESS },          { ">", SCHEME__OP_GREATER },
+    { "<=", SCHEME__OP_LESS_EQ },      { ">=", SCHEME__OP_GREATER_EQ },
+    { "zero?", SCHEME__OP_ZERO_P },    { "car", SCHEME__OP_CAR },
+    { "cdr", SCHEME__OP_CDR },         { "cons", SCHEME__OP_CONS },
+    { "null?", SCHEME__OP_NULL_P },    { "pair?", SCHEME__OP_PAIR_P },
+    { "not", SCHEME__OP_NOT },         { "eq?", SCHEME__OP_EQ_P },
+    { "vector-ref", SCHEME__OP_VECTOR_REF },
+    { "vector-set!", SCHEME__OP_VECTOR_SET },
+};
+
+/*
+ * Calls the global variable in cell a with the argc arguments on top, for
+ * an inline instruction that leaves the work to it.
+ */
+static scheme_status call_global(scheme_vm *vm, size_t a, size_t argc)
+{
+    scheme__cell *cell = scheme__cell_of(constant(vm->code, a));
+    if (scheme__is_unassigned(cell->value))
+        return raise_with(vm, "unbound variable", cell->name);
+    size_t base = SP - argc;
+    /* The compiler leaves room for this in the frame. */
+    assert(SP + SCHEME__INLINE_EXTRA <= vm->stack_cap);
+    memmove(&STACK[base + SCHEME__INLINE_EXTRA], &STACK[base],
+            argc * sizeof(scheme_value));
+    STACK[base] = vm->regs[REG_CLOSURE];
+    STACK[base + 1] = scheme_make_fixnum((intptr_t)vm->fp);
+    STACK[base + 2] = scheme_make_fixnum((intptr_t)vm->pc);
+    STACK[base + 3] = cell->value;
+    SP += SCHEME__INLINE_EXTRA;
+    return call(vm, base + 3);
+}
+
+/* Replaces the n arguments on top by the result. */
+static void give(scheme_vm *vm, size_t n, scheme_value result)
+{
+    SP -= n - 1;
+    STACK[SP - 1] = result;
+}
+
+/* Products of fixnums up to this size fit in intptr_t. */
+#define HALF_WIDTH ((intptr_t)1 << (sizeof(intptr_t) * CHAR_BIT / 2 - 1))
+
+static bool is_small(intptr_t n)
+{
+    return n >= -HALF_WIDTH && n <= HALF_WIDTH;
+}
+
+static bool is_real_double(scheme_value v, double *out)
+{
+    if (scheme_is_flonum(v))
+        *out = scheme_flonum_value(v);
+    else if (scheme_is_fixnum(v))
+        *out = (double)scheme_fixnum_value(v);
+    else
+        return false;
+    return true;
+}
+
+/*
+ * Inline instructions out of line, for a variable that still holds the
+ * procedure, with the registers saved.
+ */
+
+/* + - * of two fixnums, or of flonums and fixnums. */
+static scheme_status inline_arith(scheme_vm *vm, size_t a, scheme__opcode op)
+{
+    scheme_value x = STACK[SP - 2], y = STACK[SP - 1];
+    if (scheme_is_fixnum(x) && scheme_is_fixnum(y)) {
+        intptr_t i = scheme_fixnum_value(x), j = scheme_fixnum_value(y);
+        intptr_t r = 0;
+        bool fits = true;
+        if (op == SCHEME__OP_ADD)
+            r = i + j;
+        else if (op == SCHEME__OP_SUBTRACT)
+            r = i - j;
+        else if ((fits = is_small(i) && is_small(j)))
+            r = i * j;
+        if (fits && scheme_is_in_fixnum_range(r)) {
+            give(vm, 2, scheme_make_fixnum(r));
+            return SCHEME_OK;
+        }
+        return call_global(vm, a, 2);
+    }
+    double dx, dy;
+    if (!(scheme_is_flonum(x) || scheme_is_flonum(y))
+        || !is_real_double(x, &dx) || !is_real_double(y, &dy))
+        return call_global(vm, a, 2);
+    double r = op == SCHEME__OP_ADD        ? dx + dy
+               : op == SCHEME__OP_SUBTRACT ? dx - dy
+                                           : dx * dy;
+    scheme_value result;
+    if (!scheme_make_flonum(vm->gc, r, &result))
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    give(vm, 2, result);
+    return SCHEME_OK;
+}
+
+/* = < > <= >= of two fixnums or two flonums. */
+static scheme_status inline_compare(scheme_vm *vm, size_t a,
+                                    scheme__opcode op)
+{
+    scheme_value x = STACK[SP - 2], y = STACK[SP - 1];
+    int order;                  /* -1, 0, 1, or 2 if unordered */
+    if (scheme_is_fixnum(x) && scheme_is_fixnum(y)) {
+        intptr_t i = scheme_fixnum_value(x), j = scheme_fixnum_value(y);
+        order = i < j ? -1 : i > j;
+    } else if (scheme_is_flonum(x) && scheme_is_flonum(y)) {
+        double dx = scheme_flonum_value(x), dy = scheme_flonum_value(y);
+        order = dx < dy ? -1 : dx > dy ? 1 : dx == dy ? 0 : 2;
+    } else {
+        return call_global(vm, a, 2);
+    }
+    bool r;
+    switch (op) {
+    case SCHEME__OP_NUMBER_EQ:
+        r = order == 0;
+        break;
+    case SCHEME__OP_LESS:
+        r = order == -1;
+        break;
+    case SCHEME__OP_GREATER:
+        r = order == 1;
+        break;
+    case SCHEME__OP_LESS_EQ:
+        r = order == -1 || order == 0;
+        break;
+    default:
+        r = order == 1 || order == 0;
+        break;
+    }
+    give(vm, 2, scheme_make_boolean(r));
+    return SCHEME_OK;
+}
+
+/* The index on top for a vector below it, if it is in range. */
+static bool is_vector_index(scheme_value v, scheme_value k, size_t *out)
+{
+    if (!scheme_is_vector(v) || !scheme_is_fixnum(k)
+        || scheme_fixnum_value(k) < 0)
+        return false;
+    *out = (size_t)scheme_fixnum_value(k);
+    return *out < scheme_vector_length(v);
+}
+
+/* The other inline instructions. */
+static scheme_status inline_other(scheme_vm *vm, size_t a, scheme__opcode op)
+{
+    size_t argc = scheme__inline_argc(op);
+    scheme_value *args = &STACK[SP - argc];
+    scheme_value x = args[0], result;
+    size_t k;
+    switch (op) {
+    case SCHEME__OP_ZERO_P:
+        if (scheme_is_fixnum(x))
+            result = scheme_make_boolean(scheme_fixnum_value(x) == 0);
+        else if (scheme_is_flonum(x))
+            result = scheme_make_boolean(scheme_flonum_value(x) == 0.0);
+        else
+            return call_global(vm, a, argc);
+        break;
+    case SCHEME__OP_CAR:
+    case SCHEME__OP_CDR:
+        if (!scheme_is_pair(x))
+            return call_global(vm, a, argc);
+        result = op == SCHEME__OP_CAR ? scheme_car(x) : scheme_cdr(x);
+        break;
+    case SCHEME__OP_CONS:
+        if (!scheme_make_pair(vm->gc, x, args[1], &result))
+            return SCHEME_ERROR_OUT_OF_MEMORY;
+        break;
+    case SCHEME__OP_NULL_P:
+        result = scheme_make_boolean(scheme_is_empty_list(x));
+        break;
+    case SCHEME__OP_PAIR_P:
+        result = scheme_make_boolean(scheme_is_pair(x));
+        break;
+    case SCHEME__OP_NOT:
+        result = scheme_make_boolean(scheme_is_false(x));
+        break;
+    case SCHEME__OP_EQ_P:
+        result = scheme_make_boolean(scheme_is_eq(x, args[1]));
+        break;
+    case SCHEME__OP_VECTOR_REF:
+        if (!is_vector_index(x, args[1], &k))
+            return call_global(vm, a, argc);
+        result = scheme_vector_ref(x, k);
+        break;
+    case SCHEME__OP_VECTOR_SET:
+        if (!is_vector_index(x, args[1], &k) || scheme_is_immutable(x))
+            return call_global(vm, a, argc);
+        scheme_vector_set(x, k, args[2]);
+        result = scheme_unspecified();
+        break;
+    default:
+        return call_global(vm, a, argc);
+    }
+    give(vm, argc, result);
+    return SCHEME_OK;
+}
+
+/*
+ * The code of a closure at base that takes the argc arguments above it as
+ * they are, in a frame that fits the stack; NULL if entering it takes more.
+ */
+static const scheme__code *simple_entry(const scheme_vm *vm, size_t base,
+                                        size_t argc)
+{
+    scheme_value proc = STACK[base];
+    if (!scheme__is_object(proc)
+        || scheme__object_of(proc)->type != SCHEME_TYPE_CLOSURE)
+        return NULL;
+    const scheme__code *code =
+        scheme__code_of(scheme__closure_of(proc)->code);
+    size_t need = frame_need(code, base);
+    /* After an overflow, enter_closure() tells when the reserve is free. */
+    return argc == code->params && !code->rest && need <= vm->stack_cap
+                   && need <= vm->stack_limit && !vm->in_reserve
+               ? code
+               : NULL;
+}
+
+/*
+ * The registers of the running frame live in local variables of run().
+ * SAVE() writes them back before anything that may look at them, such as
+ * calls, errors and allocation, whose collection scans the stack up to its
+ * pointer; LOAD() reads them again afterwards.
+ */
+#define SAVE()                                                             \
+    (vm->code = code, vm->pc = pc, vm->insn = insn, vm->fp = fp, SP = sp)
+#define LOAD()                                                             \
+    (code = vm->code, consts = scheme__vector_of(code->constants)->elements, \
+     pc = vm->pc, fp = vm->fp, stack = STACK, sp = SP)
+#define PUSH(v) (assert(sp < vm->stack_cap), stack[sp++] = (v))
+/* Whether an inline instruction may do the work, and steps over B. */
+#define HOLDS()                                                            \
+    scheme_is_eq(scheme__cell_of(consts[a])->value, consts[code->code[pc]])
+/*
+ * Replaces n arguments by a truth value, or if a conditional jump comes
+ * next, does that jump at once.
+ */
+#define GIVE_TRUTH(r, n)                                                   \
+    do {                                                                   \
+        bool truth = (r);                                                  \
+        uint32_t next = code->code[pc];                                    \
+        if (scheme__opcode_of(next) == SCHEME__OP_JUMP_IF_FALSE) {         \
+            sp -= (n);                                                     \
+            pc = truth ? pc + 1 : scheme__operand_of(next);                \
+        } else {                                                           \
+            sp -= (n) - 1;                                                 \
+            stack[sp - 1] = scheme_make_boolean(truth);                    \
+        }                                                                  \
+    } while (0)
+/* Goes on in the frame of a closure that simple_entry() gave. */
+#define ENTER(callee, base)                                                \
+    do {                                                                   \
+        code = (callee);                                                   \
+        consts = scheme__vector_of(code->constants)->elements;             \
+        fp = (base);                                                       \
+        sp = fp + 1 + code->params;                                        \
+        for (size_t k = 0; k < code->locals; k++)                          \
+            stack[sp++] = scheme__unassigned();                            \
+        vm->regs[REG_CLOSURE] = stack[fp];                                 \
+        pc = 0;                                                            \
+    } while (0)
+/* Calls out with the registers saved, and goes on in the frame left. */
+#define OUTCALL(expr)                                                      \
+    do {                                                                   \
+        SAVE();                                                            \
+        s = (expr);                                                        \
+        if (s != SCHEME_OK)                                                \
+            return s;                                                      \
+        LOAD();                                                            \
+    } while (0)
+
 static scheme_status run(scheme_vm *vm, scheme_value *result)
 {
+    const scheme__code *code;
+    const scheme_value *consts;
+    scheme_value *stack;
+    size_t pc, fp, sp, insn = vm->insn;
+    LOAD();
     for (;;) {
-        const scheme__code *code = vm->code;
-        uint32_t word = code->code[vm->pc];
-        vm->insn = vm->pc++;
+        uint32_t word = code->code[pc];
+        insn = pc++;
         size_t a = scheme__operand_of(word);
-        scheme_status s = SCHEME_OK;
-        switch (scheme__opcode_of(word)) {
+        scheme__opcode op = scheme__opcode_of(word);
+        scheme_status s;
+        if (op >= SCHEME__OP_ADD) {
+            /* Inline instructions: B follows, and pc goes past it. */
+            bool held = HOLDS();
+            pc++;
+            if (op >= SCHEME__OP_ADD_K) {
+                /* The constant operand goes where the others are. */
+                PUSH(consts[code->code[pc++]]);
+                op = op - SCHEME__OP_ADD_K + SCHEME__OP_ADD;
+            }
+            if (!held) {
+                OUTCALL(call_global(vm, a, scheme__inline_argc(op)));
+                continue;
+            }
+        }
+        switch (op) {
         case SCHEME__OP_CONST:
-            push(vm, constant(code, a));
+            PUSH(consts[a]);
             break;
         case SCHEME__OP_LOCAL:
-            push(vm, STACK[vm->fp + 1 + a]);
+            PUSH(stack[fp + 1 + a]);
             break;
         case SCHEME__OP_LOCAL_CHECKED: {
-            scheme_value v = STACK[vm->fp + 1 + a];
-            size_t name = code->code[vm->pc++];
+            scheme_value v = stack[fp + 1 + a];
+            size_t name = code->code[pc++];
             if (scheme__is_unassigned(v))
-                s = unassigned_error(vm, constant(code, name));
+                OUTCALL(unassigned_error(vm, consts[name]));
             else
-                push(vm, v);
+                PUSH(v);
             break;
         }
         case SCHEME__OP_SET_LOCAL:
-            STACK[vm->fp + 1 + a] = pop(vm);
+            stack[fp + 1 + a] = stack[--sp];
             break;
         case SCHEME__OP_FREE:
-            push(vm, scheme__closure_of(vm->regs[REG_CLOSURE])->free[a]);
+            PUSH(scheme__closure_of(vm->regs[REG_CLOSURE])->free[a]);
             break;
         case SCHEME__OP_BOX_LOCAL:
         case SCHEME__OP_NEW_BOX: {
-            scheme_value *slot = &STACK[vm->fp + 1 + a];
-            scheme_value init = scheme__opcode_of(word) == SCHEME__OP_NEW_BOX
+            scheme_value init = op == SCHEME__OP_NEW_BOX
                                     ? scheme__unassigned()
-                                    : *slot;
+                                    : stack[fp + 1 + a];
             scheme_value box;
+            SAVE();
             if (!scheme__make_box(vm->gc, init, &box))
                 return SCHEME_ERROR_OUT_OF_MEMORY;
-            STACK[vm->fp + 1 + a] = box;
+            stack[fp + 1 + a] = box;
             break;
         }
         case SCHEME__OP_UNBOX: {
-            scheme_value v = scheme__box_of(STACK[SP - 1])->value;
+            scheme_value v = scheme__box_of(stack[sp - 1])->value;
             if (scheme__is_unassigned(v))
-                s = unassigned_error(vm, constant(code, a));
+                OUTCALL(unassigned_error(vm, consts[a]));
             else
-                STACK[SP - 1] = v;
+                stack[sp - 1] = v;
             break;
         }
-        case SCHEME__OP_SET_BOX: {
-            scheme_value v = pop(vm);
-            scheme__box_of(pop(vm))->value = v;
+        case SCHEME__OP_SET_BOX:
+            scheme__box_of(stack[sp - 2])->value = stack[sp - 1];
+            sp -= 2;
             break;
-        }
         case SCHEME__OP_GLOBAL: {
-            scheme__cell *cell = scheme__cell_of(constant(code, a));
+            scheme__cell *cell = scheme__cell_of(consts[a]);
             if (scheme__is_unassigned(cell->value))
-                s = raise_with(vm, "unbound variable", cell->name);
+                OUTCALL(raise_with(vm, "unbound variable", cell->name));
             else
-                push(vm, cell->value);
+                PUSH(cell->value);
             break;
         }
         case SCHEME__OP_SET_GLOBAL: {
-            scheme__cell *cell = scheme__cell_of(constant(code, a));
+            scheme__cell *cell = scheme__cell_of(consts[a]);
             if (scheme__is_unassigned(cell->value))
-                s = raise_with(vm, "unbound variable", cell->name);
+                OUTCALL(raise_with(vm, "unbound variable", cell->name));
             else
-                cell->value = pop(vm);
+                cell->value = stack[--sp];
             break;
         }
         case SCHEME__OP_DEFINE_GLOBAL:
-            scheme__cell_of(constant(code, a))->value = pop(vm);
+            scheme__cell_of(consts[a])->value = stack[--sp];
             break;
         case SCHEME__OP_POP:
-            pop(vm);
+            sp--;
             break;
         case SCHEME__OP_JUMP:
-            vm->pc = a;
+            pc = a;
             break;
         case SCHEME__OP_JUMP_IF_FALSE:
-            if (scheme_is_false(pop(vm)))
-                vm->pc = a;
+            if (scheme_is_false(stack[--sp]))
+                pc = a;
             break;
         case SCHEME__OP_MAKE_CLOSURE: {
-            size_t count = code->code[vm->pc++];
+            size_t count = code->code[pc++];
             scheme_value closure;
-            if (!scheme__make_closure(vm->gc, constant(code, a), count,
-                                      &closure))
+            SAVE();
+            if (!scheme__make_closure(vm->gc, consts[a], count, &closure))
                 return SCHEME_ERROR_OUT_OF_MEMORY;
             scheme__closure *c = scheme__closure_of(closure);
-            SP -= count;
+            sp -= count;
             for (size_t k = 0; k < count; k++)
-                c->free[k] = STACK[SP + k];
-            push(vm, closure);
+                c->free[k] = stack[sp + k];
+            PUSH(closure);
             break;
         }
         case SCHEME__OP_FRAME:
-            push(vm, vm->regs[REG_CLOSURE]);
-            push(vm, scheme_make_fixnum((intptr_t)vm->fp));
-            push(vm, scheme_make_fixnum(0));
+            PUSH(vm->regs[REG_CLOSURE]);
+            PUSH(scheme_make_fixnum((intptr_t)fp));
+            PUSH(scheme_make_fixnum(0));
             break;
         case SCHEME__OP_CALL: {
-            size_t base = SP - a - 1;
-            STACK[base - 1] = scheme_make_fixnum((intptr_t)vm->pc);
-            s = call(vm, base);
+            size_t base = sp - a - 1;
+            stack[base - 1] = scheme_make_fixnum((intptr_t)pc);
+            const scheme__code *callee = simple_entry(vm, base, a);
+            if (callee != NULL)
+                ENTER(callee, base);
+            else
+                OUTCALL(call(vm, base));
             break;
         }
-        case SCHEME__OP_TAIL_CALL:
-            memmove(&STACK[vm->fp], &STACK[SP - a - 1],
-                    (a + 1) * sizeof(scheme_value));
-            SP = vm->fp + a + 1;
-            s = call(vm, vm->fp);
+        case SCHEME__OP_TAIL_CALL: {
+            /* A procedure calling itself goes on in the same frame. */
+            if (scheme_is_eq(stack[sp - a - 1], vm->regs[REG_CLOSURE])
+                && a == code->params && !code->rest) {
+                for (size_t k = 0; k < a; k++)
+                    stack[fp + 1 + k] = stack[sp - a + k];
+                sp = fp + 1 + a;
+                for (size_t k = 0; k < code->locals; k++)
+                    stack[sp++] = scheme__unassigned();
+                pc = 0;
+                break;
+            }
+            for (size_t k = 0; k <= a; k++)
+                stack[fp + k] = stack[sp - a - 1 + k];
+            sp = fp + a + 1;
+            const scheme__code *callee = simple_entry(vm, fp, a);
+            if (callee != NULL)
+                ENTER(callee, fp);
+            else
+                OUTCALL(call(vm, fp));
             break;
+        }
         case SCHEME__OP_RETURN: {
-            scheme_value v = pop(vm);
-            return_to_caller(vm, vm->fp, v);
+            scheme_value v = stack[--sp];
+            scheme_value closure = stack[fp - 3];
+            size_t base = fp;
+            fp = fixnum_index(stack[base - 2]);
+            pc = fixnum_index(stack[base - 1]);
+            sp = base - 3;
+            PUSH(v);
+            vm->regs[REG_CLOSURE] = closure;
+            code = scheme__code_of(scheme__closure_of(closure)->code);
+            consts = scheme__vector_of(code->constants)->elements;
             break;
         }
         case SCHEME__OP_HALT:
-            *result = pop(vm);
+            *result = stack[--sp];
+            SAVE();
             return SCHEME_OK;
+        case SCHEME__OP_ADD:
+        case SCHEME__OP_SUBTRACT: {
+            scheme_value x = stack[sp - 2], y = stack[sp - 1];
+            if (scheme_is_fixnum(x) && scheme_is_fixnum(y)) {
+                intptr_t i = scheme_fixnum_value(x);
+                intptr_t j = scheme_fixnum_value(y);
+                intptr_t r = op == SCHEME__OP_ADD ? i + j : i - j;
+                if (scheme_is_in_fixnum_range(r)) {
+                    stack[--sp - 1] = scheme_make_fixnum(r);
+                    break;
+                }
+            }
+            OUTCALL(inline_arith(vm, a, op));
+            break;
         }
-        if (s != SCHEME_OK)
-            return s;
+        case SCHEME__OP_MULTIPLY:
+            OUTCALL(inline_arith(vm, a, op));
+            break;
+        case SCHEME__OP_NUMBER_EQ:
+        case SCHEME__OP_LESS:
+        case SCHEME__OP_GREATER:
+        case SCHEME__OP_LESS_EQ:
+        case SCHEME__OP_GREATER_EQ: {
+            scheme_value x = stack[sp - 2], y = stack[sp - 1];
+            if (scheme_is_fixnum(x) && scheme_is_fixnum(y)) {
+                intptr_t i = scheme_fixnum_value(x);
+                intptr_t j = scheme_fixnum_value(y);
+                bool r = op == SCHEME__OP_NUMBER_EQ ? i == j
+                         : op == SCHEME__OP_LESS    ? i < j
+                         : op == SCHEME__OP_GREATER ? i > j
+                         : op == SCHEME__OP_LESS_EQ ? i <= j
+                                                    : i >= j;
+                GIVE_TRUTH(r, 2);
+                break;
+            }
+            OUTCALL(inline_compare(vm, a, op));
+            break;
+        }
+        case SCHEME__OP_CAR:
+        case SCHEME__OP_CDR: {
+            scheme_value x = stack[sp - 1];
+            if (scheme_is_pair(x)) {
+                stack[sp - 1] = op == SCHEME__OP_CAR ? scheme_car(x)
+                                                     : scheme_cdr(x);
+                break;
+            }
+            OUTCALL(inline_other(vm, a, op));
+            break;
+        }
+        case SCHEME__OP_NULL_P:
+        case SCHEME__OP_PAIR_P:
+        case SCHEME__OP_NOT: {
+            scheme_value x = stack[sp - 1];
+            GIVE_TRUTH(op == SCHEME__OP_NULL_P   ? scheme_is_empty_list(x)
+                       : op == SCHEME__OP_PAIR_P ? scheme_is_pair(x)
+                                                 : scheme_is_false(x),
+                       1);
+            break;
+        }
+        case SCHEME__OP_EQ_P:
+            GIVE_TRUTH(scheme_is_eq(stack[sp - 2], stack[sp - 1]), 2);
+            break;
+        case SCHEME__OP_VECTOR_REF: {
+            size_t k;
+            if (is_vector_index(stack[sp - 2], stack[sp - 1], &k)) {
+                stack[sp - 2] = scheme_vector_ref(stack[sp - 2], k);
+                sp--;
+                break;
+            }
+            OUTCALL(inline_other(vm, a, op));
+            break;
+        }
+        case SCHEME__OP_VECTOR_SET: {
+            size_t k;
+            scheme_value v = stack[sp - 3];
+            if (is_vector_index(v, stack[sp - 2], &k)
+                && !scheme_is_immutable(v)) {
+                scheme_vector_set(v, k, stack[sp - 1]);
+                sp -= 2;
+                stack[sp - 1] = scheme_unspecified();
+                break;
+            }
+            OUTCALL(inline_other(vm, a, op));
+            break;
+        }
+        case SCHEME__OP_ZERO_P:
+        case SCHEME__OP_CONS:
+            OUTCALL(inline_other(vm, a, op));
+            break;
+        case SCHEME__OP_ADD_K:
+        case SCHEME__OP_SUBTRACT_K:
+        case SCHEME__OP_MULTIPLY_K:
+        case SCHEME__OP_NUMBER_EQ_K:
+        case SCHEME__OP_LESS_K:
+        case SCHEME__OP_GREATER_K:
+        case SCHEME__OP_LESS_EQ_K:
+        case SCHEME__OP_GREATER_EQ_K:
+            /* Turned into ADD to GREATER_EQ above. */
+            break;
+        }
     }
 }
+
+#undef GIVE_TRUTH
+#undef HOLDS
+#undef OUTCALL
+#undef ENTER
+#undef PUSH
+#undef LOAD
+#undef SAVE
 
 static scheme_status execute(scheme_vm *vm, scheme_value proc,
                              scheme_value args, scheme_value *result)
@@ -703,6 +1132,11 @@ static scheme_status define_builtins(scheme_vm *vm,
         if (!scheme_make_primitive(vm->gc, b->fn, b->name, b->min_args,
                                    b->max_args, temp))
             return SCHEME_ERROR_OUT_OF_MEMORY;
+        for (size_t i = 0; i < sizeof(INLINE_OPS) / sizeof(*INLINE_OPS);
+             i++) {
+            if (strcmp(INLINE_OPS[i].name, b->name) == 0)
+                scheme__primitive_of(*temp)->op = (int)INLINE_OPS[i].op;
+        }
         scheme_value name;
         if (!scheme_intern_utf8(vm->gc, (const uint8_t *)b->name,
                                 strlen(b->name), &name)

@@ -92,4 +92,13 @@ size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
 /** Limits the mark stack, to test collection when it overflows. */
 void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit);
 
+/**
+ * Sets how much may be allocated between collections at least; tests make
+ * it small to collect often.
+ */
+void scheme__gc_set_min_threshold(scheme_gc *gc, size_t bytes);
+
+/** The memory of the blocks that hold small objects, used or free. */
+size_t scheme__gc_pool_bytes(const scheme_gc *gc);
+
 #endif

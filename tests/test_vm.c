@@ -330,6 +330,14 @@ static void test_deep_recursion(void)
          "      (lambda () (deep 0))))))"
          "(list (safe-deep) (safe-deep))",
          "(recovered recovered)");
+    /* Plain calls in between do not keep the reserve in use. */
+    EVAL("(define (plain n) (if (= n 0) 0 (+ 1 (plain (- n 1)))))"
+         "(define (catch-deep)"
+         "  (call/cc (lambda (k)"
+         "    (with-exception-handler (lambda (e) (k (plain 10)))"
+         "      (lambda () (deep 0))))))"
+         "(list (catch-deep) (plain 1000) (catch-deep) (catch-deep))",
+         "(10 1000 10 10)");
     /* A handler that overflows the reserve, too, ends the evaluation. */
     EVAL("(with-exception-handler (lambda (e) (deep 0)) (lambda () (deep 0)))",
          "status 1");
@@ -1544,6 +1552,176 @@ static void test_deep_requirements(void)
     free(req);
 }
 
+/* Inline instructions must agree with calling the procedures. */
+static void test_inline(void)
+{
+    EVAL("(define values-to-try"
+         " (list 0 1 -1 7 4611686018427387903 -4611686018427387904"
+         " 3037000499 3037000500 -3037000500 0.0 -0.0 1.5 -2.5 +inf.0"
+         " -inf.0 +nan.0 1/2 (expt 2 70) 1+2i 'a \"s\" '(1 . 2) '()"
+         " (vector 1 2) #(3) #f))"
+         "(define (outcome thunk)"
+         " (guard (e ((error-object? e)"
+         " (list 'error (error-object-message e)"
+         " (error-object-irritants e))))"
+         " (thunk)))"
+         "(define-syntax mismatches"
+         " (syntax-rules ()"
+         " ((_ (op ...) (unary ...))"
+         " (let ((bad '()))"
+         " (for-each"
+         " (lambda (a)"
+         " (for-each"
+         " (lambda (b)"
+         " (unless (equal? (outcome (lambda () (op a b)))"
+         " (outcome (lambda () (apply op (list a b)))))"
+         " (set! bad (cons (list 'op a b) bad)))"
+         " ...)"
+         " values-to-try)"
+         " (unless (equal? (outcome (lambda () (unary a)))"
+         " (outcome (lambda () (apply unary (list a)))))"
+         " (set! bad (cons (list 'unary a) bad)))"
+         " ...)"
+         " values-to-try)"
+         " bad))))"
+         "(mismatches (+ - * = < > <= >= cons eq? vector-ref)"
+         " (zero? car cdr null? pair? not))", "()");
+    /* As tests of conditionals, which jump at once. */
+    EVAL("(define-syntax test-mismatches"
+         " (syntax-rules ()"
+         " ((_ (op ...) (unary ...))"
+         " (let ((bad '()))"
+         " (for-each"
+         " (lambda (a)"
+         " (for-each"
+         " (lambda (b)"
+         " (unless (equal? (outcome (lambda () (if (op a b) 'yes 'no)))"
+         " (outcome (lambda ()"
+         " (if (apply op (list a b)) 'yes 'no))))"
+         " (set! bad (cons (list 'op a b) bad)))"
+         " ...)"
+         " values-to-try)"
+         " (unless (equal? (outcome (lambda () (if (unary a) 'yes 'no)))"
+         " (outcome (lambda ()"
+         " (if (apply unary (list a)) 'yes 'no))))"
+         " (set! bad (cons (list 'unary a) bad)))"
+         " ...)"
+         " values-to-try)"
+         " bad))))"
+         "(test-mismatches (= < > <= >= eq?) (zero? null? pair? not))",
+         "()");
+    /* With a constant second argument. */
+    EVAL("(define-syntax constant-mismatches"
+         " (syntax-rules ()"
+         " ((_ op k ...)"
+         " (let ((bad '()))"
+         " (for-each"
+         " (lambda (a)"
+         " (unless (equal? (outcome (lambda () (op a k)))"
+         " (outcome (lambda () (apply op (list a k)))))"
+         " (set! bad (cons (list 'op a k) bad)))"
+         " ...)"
+         " values-to-try)"
+         " bad))))"
+         "(append"
+         " (constant-mismatches + 0 1 -1 4611686018427387903 1.5 -0.0 1/2 'a)"
+         " (constant-mismatches - 0 1 -4611686018427387904 0.0 1/2 \"s\")"
+         " (constant-mismatches * 0 2 3037000500 -0.0 1/2 #f)"
+         " (constant-mismatches = 0 1 1.0 +nan.0 1/2 'a)"
+         " (constant-mismatches < 0 2 1.5 +inf.0 'a)"
+         " (constant-mismatches > 0 -2 -1.5 -inf.0)"
+         " (constant-mismatches <= 0 1/2 0.0)"
+         " (constant-mismatches >= 7 -0.0 '(1 . 2)))", "()");
+    /* A procedure calling itself in a tail call. */
+    EVAL("(define (once x) (if (= x 0) (once 1 2) x)) (once 0)",
+         "1:30: error: once: expected 1 argument, got 2 1 2");
+    EVAL("(define (again n)"
+         " (define a (if (> n 0) b 1)) (define b 2)"
+         " (if (= n 0) (again 1) a))"
+         "(guard (e ((error-object? e) (error-object-message e))) (again 0))",
+         "\"variable used before its definition\"");
+    EVAL("(define (count-down n) (if (= n 0) 'done (count-down (- n 1))))"
+         "(count-down 1000000)", "done");
+    EVAL("(define (first-big l) (cond ((null? l) #f) ((> (car l) 10) (car l))"
+         " (else (first-big (cdr l)))))"
+         "(list (first-big '(1 20 3)) (first-big '(1 2)))", "(20 #f)");
+    EVAL("(define (set-all v k x) (outcome (lambda () (vector-set! v k x))))"
+         "(map (lambda (k) (set-all (vector 1 2) k 'x)) '(0 2 -1 a))",
+         "(#<unspecified> (error \"vector-set!: argument out of range\" (2))"
+         " (error \"vector-set!: argument out of range\" (-1))"
+         " (error \"vector-set!: wrong type of argument\" (a)))");
+    EVAL("(set-all #(1 2) 0 'x)",
+         "(error \"vector-set!: object is immutable\" (#(1 2)))");
+    EVAL("(+ -0.0 -0.0)", "-0.0");
+    EVAL("(apply + '(-0.0 -0.0))", "-0.0");
+    EVAL("(apply * '(-0.0))", "-0.0");
+
+    /* What the variable holds when the code runs counts. */
+    EVAL("(define first car) (define (head x) (first x))"
+         "(define a (head '(1 2))) (set! first cdr) (list a (head '(1 2)))",
+         "(1 (2))");
+    EVAL("(set! first (lambda (x) 'mine)) (head '(1 2))", "mine");
+    EVAL("(define (plus a b) (+ a b)) (define saved +)"
+         "(set! + (lambda (a b) (list a b))) (define result (plus 1 2))"
+         "(set! + saved) (list result (plus 1 2))", "((1 2) 3)");
+    EVAL("(define-library (shadow) (export add) (import (scheme base))"
+         " (begin (define (- a b) 'own) (define (add a b) (- a b))))"
+         "(import (shadow)) (add 1 2)", "own");
+
+    /* Calls that the instructions leave to the procedures. */
+    EVAL("(define (deep n) (if (= n 0) (expt 2 70) (+ 1 (deep (- n 1)))))"
+         "(- (deep 100000) (expt 2 70))", "100000");
+    EVAL("(define (at v) (vector-ref v 5))\n(at (vector 1))",
+         "1:16: error: vector-ref: argument out of range 5");
+    EVAL("(define (tail-car x) (car x))\n(tail-car 5)",
+         "1:22: error: car: wrong type of argument 5");
+    EVAL("(let loop ((i 0) (acc 0)) (if (= i 100) acc"
+         " (loop (+ i 1) (+ acc 0.5))))", "50.0");
+}
+
+/* A lambda expression called in place shares the frame of its caller. */
+static void test_let_frames(void)
+{
+    EVAL("(let loop ((i 0) (fs '()))"
+         " (if (= i 3) (map (lambda (f) (f)) fs)"
+         " (loop (+ i 1) (cons (let ((j i)) (lambda () j)) fs))))",
+         "(2 1 0)");
+    EVAL("(let loop ((i 0) (fs '()))"
+         " (if (= i 3) (map (lambda (f) (f)) fs)"
+         " (let ((c 0)) (set! c (+ c i))"
+         " (loop (+ i 1) (cons (lambda () (set! c (+ c 10)) c) fs)))))",
+         "(12 11 10)");
+    EVAL("(define k #f)"
+         "(let ((n 0)) (let ((x 0))"
+         " (call/cc (lambda (c) (set! k c)))"
+         " (set! x (+ x 1)) (set! n (+ n 1))"
+         " (if (< n 3) (k #f) (list n x))))", "(3 3)");
+    EVAL("(let ((seen '()))"
+         " (let ((x (call/cc (lambda (c) (set! k c) 1))))"
+         " (set! seen (cons x seen))"
+         " (if (< x 3) (k (+ x 1)) seen)))", "(3 2 1)");
+    EVAL("(let loop ((n 0) (acc '()))"
+         " (if (= n 2) acc"
+         " (loop (+ n 1)"
+         " (cons (guard (e (#t 'error))"
+         " (let () (define a (if (> n 0) b 1)) (define b 2) a))"
+         " acc))))", "(error 1)");
+    EVAL("(let ((x 1)) (let ((x (+ x 1))) (let ((y x)) (list x y))))",
+         "(2 2)");
+    EVAL("(define (twice f) (lambda (x) (f (f x))))"
+         "(let ((add (let ((n 5)) (lambda (x) (+ x n)))))"
+         " ((twice add) 1))", "11");
+    EVAL("(let ((x 1)) (let-syntax ((get (syntax-rules () ((_) x))))"
+         " (let ((x 2)) (list x (get)))))", "(2 1)");
+    EVAL("(define (sum-to n) (let loop ((i 0) (acc 0))"
+         " (if (> i n) acc (let ((sq (* i i))) (loop (+ i 1) (+ acc sq))))))"
+         "(sum-to 100000)", "333338333350000");
+    EVAL("((lambda (x) x))",
+         "1:1: error: procedure: expected 1 argument, got 0");
+    EVAL("((lambda (x y) (vector-ref x y)) (vector 1) 3)",
+         "1:16: error: vector-ref: argument out of range 3");
+}
+
 static void test_garbage(void)
 {
     /* Collections run while the machine allocates in many ways. */
@@ -1623,6 +1801,8 @@ static void test_fresh_machine(void)
 int main(void)
 {
     gc = scheme_gc_new();
+    /* Frequent collections find values that lack a root. */
+    scheme__gc_set_min_threshold(gc, 256 * 1024);
     ports[0] = ports[1] = scheme_false();
     SCHEME_GC_PROTECT_ARRAY(gc, ports);
     scheme_value in;
@@ -1672,6 +1852,8 @@ int main(void)
     test_environments();
     test_process_context();
     test_deep_requirements();
+    test_inline();
+    test_let_frames();
     test_garbage();
     test_redefinition();
     test_apply_from_c();

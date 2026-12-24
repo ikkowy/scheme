@@ -28,6 +28,18 @@ static bool is_list_intact(scheme_value list, intptr_t n)
     return scheme_is_empty_list(list);
 }
 
+/* Whether list holds the k-th numbers below n, the greatest first. */
+static bool is_list_intact_sparse(scheme_value list, intptr_t n, intptr_t k)
+{
+    for (intptr_t i = (n - 1) / k * k; i >= 0; i -= k) {
+        if (!scheme_is_pair(list)
+            || !scheme_is_eq(scheme_car(list), scheme_make_fixnum(i)))
+            return false;
+        list = scheme_cdr(list);
+    }
+    return scheme_is_empty_list(list);
+}
+
 static void test_empty(void)
 {
     scheme_gc *gc = scheme_gc_new();
@@ -265,6 +277,52 @@ static void test_mark_stack_overflow(void)
     }
 }
 
+/* Every k-th of n new pairs stays in list, the others are garbage. */
+static void make_sparse(scheme_gc *gc, intptr_t n, intptr_t k,
+                        scheme_value *list)
+{
+    for (intptr_t i = 0; i < n; i++) {
+        scheme_value pair;
+        CHECK(scheme_make_pair(gc, scheme_make_fixnum(i), *list, &pair));
+        if (i % k == 0)
+            *list = pair;
+    }
+}
+
+static void test_pool_blocks(void)
+{
+    scheme_gc *gc = scheme_gc_new();
+    scheme_value kept = scheme_empty_list();
+    SCHEME_GC_PROTECT(gc, kept);
+
+    /* A block that holds one object stays with it. */
+    make_sparse(gc, 10000, 10000, &kept);
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 1);
+    scheme_value garbage;
+    for (int i = 0; i < 20000; i++)
+        CHECK(scheme_make_pair(gc, scheme_true(), scheme_true(), &garbage));
+    CHECK(scheme_is_pair(kept) && scheme_is_eq(scheme_car(kept),
+                                               scheme_make_fixnum(0)));
+
+    /* Slots freed in blocks that stay are used again. */
+    kept = scheme_empty_list();
+    make_sparse(gc, 20000, 100, &kept);
+    scheme_gc_collect(gc);
+    CHECK_EQ_INT(scheme_gc_object_count(gc), 200);
+    size_t before = scheme__gc_pool_bytes(gc);
+    for (int i = 0; i < 10000; i++)
+        CHECK(scheme_make_pair(gc, scheme_true(), scheme_true(), &garbage));
+#ifndef SCHEME_GC_NO_POOLS
+    CHECK(before > 0);
+#endif
+    CHECK_EQ_INT(scheme__gc_pool_bytes(gc), before);
+    CHECK(is_list_intact_sparse(kept, 20000, 100));
+
+    SCHEME_GC_UNPROTECT(gc, kept);
+    scheme_gc_free(gc);
+}
+
 int main(void)
 {
     test_empty();
@@ -277,5 +335,6 @@ int main(void)
     test_shared_structure();
     test_deep_nesting();
     test_mark_stack_overflow();
+    test_pool_blocks();
     return CHECK_DONE();
 }

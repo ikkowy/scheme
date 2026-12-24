@@ -16,10 +16,32 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum { MIN_THRESHOLD = 256 * 1024, INITIAL_MARK_STACK = 256 };
+enum {
+    MIN_THRESHOLD = 2 * 1024 * 1024,
+    INITIAL_MARK_STACK = 256,
+    /* Objects up to POOL_CLASSES * POOL_GRAIN bytes live in pools. */
+    POOL_GRAIN = 16,
+    POOL_CLASSES = 4,
+    POOL_BLOCK_SIZE = 64 * 1024,
+    /* The type of a pool slot that holds no object. */
+    TYPE_FREE = 0xFF
+};
+
+/* A block of equal slots for small objects. */
+typedef struct pool_block {
+    struct pool_block *next;
+    size_t slot_size;
+    size_t slot_count;
+    max_align_t slots[];
+} pool_block;
 
 struct scheme_gc {
+    /* Objects outside the pools. */
     scheme__object *objects;
+    pool_block *blocks[POOL_CLASSES];
+    /* Free slots of each class, linked through their next fields. */
+    scheme__object *free_slots[POOL_CLASSES];
+    size_t min_threshold;
     size_t object_count;
     size_t allocated;
     size_t threshold;       /* collect once allocated would exceed this */
@@ -105,7 +127,8 @@ static size_t object_size(const scheme__object *obj)
     }
 }
 
-static void free_object(scheme__object *obj)
+/* Frees the buffers an object owns. */
+static void finalize(scheme__object *obj)
 {
     if (obj->type == SCHEME_TYPE_STRING)
         free(((scheme__string *)obj)->data);
@@ -123,7 +146,46 @@ static void free_object(scheme__object *obj)
         free(((scheme__code *)obj)->code);
         free(((scheme__code *)obj)->lines);
     }
-    free(obj);
+}
+
+/* The pool class of objects of a size, or -1 for none. */
+static int size_class(size_t size)
+{
+#ifdef SCHEME_GC_NO_POOLS
+    /* Every object of its own lets memory checkers see each one. */
+    (void)size;
+    return -1;
+#else
+    return size <= POOL_CLASSES * POOL_GRAIN
+               ? (int)((size + POOL_GRAIN - 1) / POOL_GRAIN) - 1
+               : -1;
+#endif
+}
+
+static scheme__object *slot_at(const pool_block *b, size_t k)
+{
+    return (scheme__object *)((char *)b->slots + k * b->slot_size);
+}
+
+/* Adds a block of free slots to class c. */
+static bool add_block(scheme_gc *gc, int c)
+{
+    size_t slot_size = (size_t)(c + 1) * POOL_GRAIN;
+    size_t count = (POOL_BLOCK_SIZE - sizeof(pool_block)) / slot_size;
+    pool_block *b = malloc(sizeof(pool_block) + count * slot_size);
+    if (b == NULL)
+        return false;
+    b->slot_size = slot_size;
+    b->slot_count = count;
+    b->next = gc->blocks[c];
+    gc->blocks[c] = b;
+    for (size_t k = count; k-- > 0;) {
+        scheme__object *slot = slot_at(b, k);
+        slot->type = TYPE_FREE;
+        slot->next = gc->free_slots[c];
+        gc->free_slots[c] = slot;
+    }
+    return true;
 }
 
 /*
@@ -307,6 +369,60 @@ static void mark(scheme_gc *gc)
                 drain_mark_stack(gc);
             }
         }
+        for (int c = 0; c < POOL_CLASSES; c++) {
+            for (const pool_block *b = gc->blocks[c]; b != NULL; b = b->next) {
+                for (size_t k = 0; k < b->slot_count; k++) {
+                    const scheme__object *o = slot_at(b, k);
+                    if (o->type != TYPE_FREE && o->marked) {
+                        mark_children(gc, o);
+                        drain_mark_stack(gc);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void release(scheme_gc *gc, scheme__object *obj)
+{
+    gc->allocated -= object_size(obj);
+    gc->object_count--;
+    finalize(obj);
+}
+
+/*
+ * Frees the dead objects of a class and gives back blocks left empty. The
+ * free slots of the other blocks make up the free list anew.
+ */
+static void sweep_pool(scheme_gc *gc, int c)
+{
+    gc->free_slots[c] = NULL;
+    pool_block **link = &gc->blocks[c];
+    while (*link != NULL) {
+        pool_block *b = *link;
+        scheme__object *free_slots = gc->free_slots[c];
+        size_t live = 0;
+        for (size_t k = 0; k < b->slot_count; k++) {
+            scheme__object *o = slot_at(b, k);
+            if (o->type != TYPE_FREE && o->marked) {
+                o->marked = false;
+                live++;
+                continue;
+            }
+            if (o->type != TYPE_FREE) {
+                release(gc, o);
+                o->type = TYPE_FREE;
+            }
+            o->next = free_slots;
+            free_slots = o;
+        }
+        if (live == 0) {
+            *link = b->next;
+            free(b);
+        } else {
+            gc->free_slots[c] = free_slots;
+            link = &b->next;
+        }
     }
 }
 
@@ -320,11 +436,12 @@ static void sweep(scheme_gc *gc)
             link = &obj->next;
         } else {
             *link = obj->next;
-            gc->allocated -= object_size(obj);
-            gc->object_count--;
-            free_object(obj);
+            release(gc, obj);
+            free(obj);
         }
     }
+    for (int c = 0; c < POOL_CLASSES; c++)
+        sweep_pool(gc, c);
 }
 
 scheme_gc *scheme_gc_new(void)
@@ -332,6 +449,7 @@ scheme_gc *scheme_gc_new(void)
     scheme_gc *gc = calloc(1, sizeof(*gc));
     if (gc == NULL)
         return NULL;
+    gc->min_threshold = MIN_THRESHOLD;
     gc->threshold = MIN_THRESHOLD;
     gc->mark_stack_limit = SIZE_MAX;
     return gc;
@@ -344,8 +462,21 @@ void scheme_gc_free(scheme_gc *gc)
     scheme__object *obj = gc->objects;
     while (obj != NULL) {
         scheme__object *next = obj->next;
-        free_object(obj);
+        finalize(obj);
+        free(obj);
         obj = next;
+    }
+    for (int c = 0; c < POOL_CLASSES; c++) {
+        pool_block *b = gc->blocks[c];
+        while (b != NULL) {
+            pool_block *next = b->next;
+            for (size_t k = 0; k < b->slot_count; k++) {
+                if (slot_at(b, k)->type != TYPE_FREE)
+                    finalize(slot_at(b, k));
+            }
+            free(b);
+            b = next;
+        }
     }
     free(gc->mark_stack);
     free(gc->symbols.slots);
@@ -357,15 +488,21 @@ void scheme_gc_collect(scheme_gc *gc)
     mark(gc);
     scheme__symbol_table_remove_unmarked(&gc->symbols);
     sweep(gc);
-    gc->threshold = gc->allocated > MIN_THRESHOLD / 2 ? gc->allocated * 2
-                                                      : MIN_THRESHOLD;
+    gc->threshold = gc->allocated > gc->min_threshold / 2
+                        ? gc->allocated * 2
+                        : gc->min_threshold;
+}
+
+/* Collects first if the size would pass the threshold. */
+static void make_room(scheme_gc *gc, size_t size)
+{
+    if (gc->allocated > gc->threshold || size > gc->threshold - gc->allocated)
+        scheme_gc_collect(gc);
 }
 
 void *scheme__gc_malloc(scheme_gc *gc, size_t size)
 {
-    if (gc->allocated > gc->threshold || size > gc->threshold - gc->allocated)
-        scheme_gc_collect(gc);
-
+    make_room(gc, size);
     void *buffer = malloc(size);
     if (buffer == NULL) {
         scheme_gc_collect(gc);
@@ -375,6 +512,18 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size)
     }
     gc->allocated += size;
     return buffer;
+}
+
+static scheme__object *take_slot(scheme_gc *gc, int c)
+{
+    if (gc->free_slots[c] == NULL && !add_block(gc, c)) {
+        scheme_gc_collect(gc);
+        if (gc->free_slots[c] == NULL && !add_block(gc, c))
+            return NULL;
+    }
+    scheme__object *slot = gc->free_slots[c];
+    gc->free_slots[c] = slot->next;
+    return slot;
 }
 
 void scheme__gc_account(scheme_gc *gc, size_t size)
@@ -393,16 +542,26 @@ scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
                                    size_t size)
 {
     assert(size >= sizeof(scheme__object));
-    scheme__object *obj = scheme__gc_malloc(gc, size);
-    if (obj == NULL)
-        return NULL;
+    int c = size_class(size);
+    scheme__object *obj;
+    if (c >= 0) {
+        make_room(gc, size);
+        obj = take_slot(gc, c);
+        if (obj == NULL)
+            return NULL;
+        gc->allocated += size;
+    } else {
+        obj = scheme__gc_malloc(gc, size);
+        if (obj == NULL)
+            return NULL;
+        obj->next = gc->objects;
+        gc->objects = obj;
+    }
     assert(((uintptr_t)obj & 7) == 0);
 
     obj->type = (uint8_t)type;
     obj->marked = false;
     obj->immutable = false;
-    obj->next = gc->objects;
-    gc->objects = obj;
     gc->object_count++;
     return obj;
 }
@@ -437,4 +596,20 @@ void scheme__gc_pop_root(scheme_gc *gc, scheme__gc_root *root)
 void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit)
 {
     gc->mark_stack_limit = limit;
+}
+
+size_t scheme__gc_pool_bytes(const scheme_gc *gc)
+{
+    size_t total = 0;
+    for (int c = 0; c < POOL_CLASSES; c++) {
+        for (const pool_block *b = gc->blocks[c]; b != NULL; b = b->next)
+            total += sizeof(*b) + b->slot_count * b->slot_size;
+    }
+    return total;
+}
+
+void scheme__gc_set_min_threshold(scheme_gc *gc, size_t bytes)
+{
+    gc->min_threshold = bytes;
+    gc->threshold = bytes;
 }

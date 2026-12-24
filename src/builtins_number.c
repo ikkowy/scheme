@@ -44,15 +44,18 @@ static scheme_status fold(scheme_vm *vm, const scheme_value *args,
     return s;
 }
 
+/* Folding from the first argument keeps the sign of (+ -0.0 -0.0). */
 PRIMITIVE(p_add)
 {
-    return fold(vm, args, argc, 0, scheme_make_fixnum(0), scheme_add,
+    return fold(vm, args, argc, argc > 0 ? 1 : 0,
+                argc > 0 ? args[0] : scheme_make_fixnum(0), scheme_add,
                 scheme_is_number, result);
 }
 
 PRIMITIVE(p_multiply)
 {
-    return fold(vm, args, argc, 0, scheme_make_fixnum(1), scheme_multiply,
+    return fold(vm, args, argc, argc > 0 ? 1 : 0,
+                argc > 0 ? args[0] : scheme_make_fixnum(1), scheme_multiply,
                 scheme_is_number, result);
 }
 

@@ -36,6 +36,7 @@ typedef struct {
     const char *name;           /* static ASCII */
     size_t min_args;
     size_t max_args;
+    int op;                     /* the instruction doing it inline, or -1 */
 } scheme__primitive;
 
 /* The source position of an instruction that can fail. */
