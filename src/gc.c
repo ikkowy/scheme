@@ -1,5 +1,7 @@
 #include "gc.h"
 
+#include "str.h"
+
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -21,15 +23,27 @@ struct scheme_gc {
     bool mark_overflow;
 };
 
+/* Includes the buffers the object owns. */
 static size_t object_size(const scheme__object *obj)
 {
     switch ((scheme_type)obj->type) {
     case SCHEME_TYPE_PAIR:
         return sizeof(scheme__pair);
+    case SCHEME_TYPE_STRING: {
+        const scheme__string *s = (const scheme__string *)obj;
+        return sizeof(*s) + s->length * s->width;
+    }
     default:
         assert(!"not a heap type");
         return 0;
     }
+}
+
+static void free_object(scheme__object *obj)
+{
+    if (obj->type == SCHEME_TYPE_STRING)
+        free(((scheme__string *)obj)->data);
+    free(obj);
 }
 
 /*
@@ -77,6 +91,8 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
         mark_value(gc, p->cdr);
         break;
     }
+    case SCHEME_TYPE_STRING:
+        break;
     default:
         assert(!"not a heap type");
     }
@@ -120,7 +136,7 @@ static void sweep(scheme_gc *gc)
             *link = obj->next;
             gc->allocated -= object_size(obj);
             gc->object_count--;
-            free(obj);
+            free_object(obj);
         }
     }
 }
@@ -142,7 +158,7 @@ void scheme_gc_free(scheme_gc *gc)
     scheme__object *obj = gc->objects;
     while (obj != NULL) {
         scheme__object *next = obj->next;
-        free(obj);
+        free_object(obj);
         obj = next;
     }
     free(gc->mark_stack);
@@ -157,28 +173,44 @@ void scheme_gc_collect(scheme_gc *gc)
                                                       : MIN_THRESHOLD;
 }
 
+void *scheme__gc_malloc(scheme_gc *gc, size_t size)
+{
+    if (gc->allocated > gc->threshold || size > gc->threshold - gc->allocated)
+        scheme_gc_collect(gc);
+
+    void *buffer = malloc(size);
+    if (buffer == NULL) {
+        scheme_gc_collect(gc);
+        buffer = malloc(size);
+        if (buffer == NULL)
+            return NULL;
+    }
+    gc->allocated += size;
+    return buffer;
+}
+
+void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size)
+{
+    assert(size <= gc->allocated);
+    gc->allocated -= size;
+    free(buffer);
+}
+
 scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
                                    size_t size)
 {
     assert(size >= sizeof(scheme__object));
-    if (gc->allocated > gc->threshold || size > gc->threshold - gc->allocated)
-        scheme_gc_collect(gc);
-
-    scheme__object *obj = malloc(size);
-    if (obj == NULL) {
-        scheme_gc_collect(gc);
-        obj = malloc(size);
-        if (obj == NULL)
-            return NULL;
-    }
+    scheme__object *obj = scheme__gc_malloc(gc, size);
+    if (obj == NULL)
+        return NULL;
     assert(((uintptr_t)obj & 7) == 0);
 
     obj->type = (uint8_t)type;
     obj->marked = false;
+    obj->immutable = false;
     obj->next = gc->objects;
     gc->objects = obj;
     gc->object_count++;
-    gc->allocated += size;
     return obj;
 }
 

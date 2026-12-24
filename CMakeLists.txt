@@ -18,6 +18,7 @@ add_library(scheme_core STATIC
     src/chainbuf.c
     src/gc.c
     src/lexer.c
+    src/str.c
     src/unicode_unistring.c
     src/value.c
 )
@@ -47,3 +48,7 @@ add_test(NAME value COMMAND test_value)
 add_executable(test_gc tests/test_gc.c)
 target_link_libraries(test_gc PRIVATE scheme_core)
 add_test(NAME gc COMMAND test_gc)
+
+add_executable(test_str tests/test_str.c)
+target_link_libraries(test_str PRIVATE scheme_core)
+add_test(NAME str COMMAND test_str)

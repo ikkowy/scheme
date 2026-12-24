@@ -55,7 +55,8 @@ typedef enum {
     SCHEME_TYPE_EMPTY_LIST,
     SCHEME_TYPE_EOF,
     SCHEME_TYPE_UNSPECIFIED,
-    SCHEME_TYPE_PAIR
+    SCHEME_TYPE_PAIR,
+    SCHEME_TYPE_STRING
 } scheme_type;
 
 /* Header of every heap object. */
@@ -63,6 +64,7 @@ typedef struct scheme__object {
     struct scheme__object *next;    /* list of all objects */
     uint8_t type;                   /* scheme_type */
     bool marked;
+    bool immutable;
 } scheme__object;
 
 typedef struct {
@@ -240,6 +242,21 @@ static inline scheme_type scheme_type_of(scheme_value v)
     }
 }
 
+/**
+ * Tells whether v must not be modified. Values that no operation can modify,
+ * such as fixnums, count as immutable.
+ */
+static inline bool scheme_is_immutable(scheme_value v)
+{
+    return !scheme__is_object(v) || scheme__object_of(v)->immutable;
+}
+
+/** Marks a heap object, such as a literal constant, as immutable. */
+static inline void scheme_set_immutable(scheme_value v)
+{
+    scheme__object_of(v)->immutable = true;
+}
+
 static inline bool scheme_is_pair(scheme_value v)
 {
     return scheme__is_object(v)
@@ -270,13 +287,17 @@ static inline scheme_value scheme_cdr(scheme_value pair)
     return scheme__pair_of(pair)->cdr;
 }
 
+/** pair must not be immutable. */
 static inline void scheme_set_car(scheme_value pair, scheme_value v)
 {
+    assert(!scheme_is_immutable(pair));
     scheme__pair_of(pair)->car = v;
 }
 
+/** pair must not be immutable. */
 static inline void scheme_set_cdr(scheme_value pair, scheme_value v)
 {
+    assert(!scheme_is_immutable(pair));
     scheme__pair_of(pair)->cdr = v;
 }
 
