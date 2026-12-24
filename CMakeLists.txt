@@ -16,10 +16,14 @@ endif()
 
 add_library(scheme_core STATIC
     src/chainbuf.c
+    src/lexer.c
     src/unicode_unistring.c
 )
 target_include_directories(scheme_core PUBLIC src)
 target_link_libraries(scheme_core PRIVATE unistring)
+
+add_executable(scheme src/main.c src/lineedit_libedit.c)
+target_link_libraries(scheme PRIVATE scheme_core edit)
 
 enable_testing()
 add_executable(test_unicode tests/test_unicode.c)
@@ -29,3 +33,7 @@ add_test(NAME unicode COMMAND test_unicode)
 add_executable(test_chainbuf tests/test_chainbuf.c)
 target_link_libraries(test_chainbuf PRIVATE scheme_core)
 add_test(NAME chainbuf COMMAND test_chainbuf)
+
+add_executable(test_lexer tests/test_lexer.c)
+target_link_libraries(test_lexer PRIVATE scheme_core)
+add_test(NAME lexer COMMAND test_lexer)
