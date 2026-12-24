@@ -94,7 +94,8 @@ void scheme_lexer_free(scheme_lexer *lx);
  * Appends a chunk of input. The data is copied.
  *
  * Must not be called after scheme_lexer_finish(). A UTF-8 sequence may be
- * split across chunks.
+ * split across chunks. An incomplete token is rescanned from its start
+ * after each chunk, so feed large chunks where possible.
  *
  * @return false on allocation failure; the lexer is then unchanged.
  */
