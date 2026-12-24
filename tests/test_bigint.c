@@ -196,6 +196,12 @@ static void test_gcd_pow_sqrt(void)
     CHECK(bigint_pow(r, a, 3));
     check_decimal(r, "-27");
 
+    bigint_set_int(a, -3);
+    CHECK(bigint_shift_left(r, a, 100));
+    check_decimal(r, "-3802951800684688204490109616128");
+    CHECK(bigint_shift_left(r, a, 0));
+    check_decimal(r, "-3");
+
     bigint *big = parse("10000000000000000000000000000000000000001", 10);
     CHECK(bigint_sqrt(r, big));
     check_decimal(r, "100000000000000000000");

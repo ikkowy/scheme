@@ -129,6 +129,12 @@ bool bigint_divide_truncate(bigint *q, bigint *rem, const bigint *a,
            == MP_OKAY;
 }
 
+bool bigint_shift_left(bigint *r, const bigint *a, size_t bits)
+{
+    assert(bits <= INT_MAX);
+    return mp_mul_2d(&a->n, (int)bits, &r->n) == MP_OKAY;
+}
+
 bool bigint_gcd(bigint *r, const bigint *a, const bigint *b)
 {
     return mp_gcd(&a->n, &b->n, &r->n) == MP_OKAY;

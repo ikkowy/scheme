@@ -1,6 +1,7 @@
 #include "gc.h"
 
 #include "bytevector.h"
+#include "number.h"
 #include "str.h"
 #include "symbol.h"
 #include "vector.h"
@@ -46,6 +47,15 @@ static size_t object_size(const scheme__object *obj)
     case SCHEME_TYPE_BYTEVECTOR:
         return sizeof(scheme__bytevector)
                + ((const scheme__bytevector *)obj)->length;
+    case SCHEME_TYPE_BIGNUM:
+        return sizeof(scheme__bignum)
+               + bigint_memory_size(((const scheme__bignum *)obj)->value);
+    case SCHEME_TYPE_RATNUM:
+        return sizeof(scheme__ratnum);
+    case SCHEME_TYPE_FLONUM:
+        return sizeof(scheme__flonum);
+    case SCHEME_TYPE_COMPNUM:
+        return sizeof(scheme__compnum);
     default:
         assert(!"not a heap type");
         return 0;
@@ -56,6 +66,8 @@ static void free_object(scheme__object *obj)
 {
     if (obj->type == SCHEME_TYPE_STRING)
         free(((scheme__string *)obj)->data);
+    else if (obj->type == SCHEME_TYPE_BIGNUM)
+        bigint_free(((scheme__bignum *)obj)->value);
     free(obj);
 }
 
@@ -110,9 +122,23 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
             mark_value(gc, v->elements[k]);
         break;
     }
+    case SCHEME_TYPE_RATNUM: {
+        const scheme__ratnum *r = (const scheme__ratnum *)obj;
+        mark_value(gc, r->numerator);
+        mark_value(gc, r->denominator);
+        break;
+    }
+    case SCHEME_TYPE_COMPNUM: {
+        const scheme__compnum *c = (const scheme__compnum *)obj;
+        mark_value(gc, c->real);
+        mark_value(gc, c->imag);
+        break;
+    }
     case SCHEME_TYPE_STRING:
     case SCHEME_TYPE_SYMBOL:
     case SCHEME_TYPE_BYTEVECTOR:
+    case SCHEME_TYPE_BIGNUM:
+    case SCHEME_TYPE_FLONUM:
         break;
     default:
         assert(!"not a heap type");
@@ -210,6 +236,11 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size)
     }
     gc->allocated += size;
     return buffer;
+}
+
+void scheme__gc_account(scheme_gc *gc, size_t size)
+{
+    gc->allocated += size;
 }
 
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size)

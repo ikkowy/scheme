@@ -20,6 +20,7 @@ add_library(scheme_core STATIC
     src/chainbuf.c
     src/gc.c
     src/lexer.c
+    src/number.c
     src/str.c
     src/symbol.c
     src/unicode_unistring.c
@@ -27,7 +28,7 @@ add_library(scheme_core STATIC
     src/vector.c
 )
 target_include_directories(scheme_core PUBLIC src)
-target_link_libraries(scheme_core PRIVATE tommath unistring)
+target_link_libraries(scheme_core PRIVATE m tommath unistring)
 
 add_executable(scheme src/main.c src/lineedit_libedit.c)
 target_link_libraries(scheme PRIVATE scheme_core edit)
@@ -72,3 +73,7 @@ add_test(NAME bytevector COMMAND test_bytevector)
 add_executable(test_bigint tests/test_bigint.c)
 target_link_libraries(test_bigint PRIVATE scheme_core)
 add_test(NAME bigint COMMAND test_bigint)
+
+add_executable(test_number tests/test_number.c)
+target_link_libraries(test_number PRIVATE scheme_core m)
+add_test(NAME number COMMAND test_number)

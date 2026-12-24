@@ -57,6 +57,9 @@ bool bigint_abs(bigint *r, const bigint *a);
 bool bigint_divide_truncate(bigint *q, bigint *rem, const bigint *a,
                             const bigint *b);
 
+/** Multiplies a by 2 to the power of bits, which must be at most INT_MAX. */
+bool bigint_shift_left(bigint *r, const bigint *a, size_t bits);
+
 /** The greatest common divisor, which is never negative. */
 bool bigint_gcd(bigint *r, const bigint *a, const bigint *b);
 
