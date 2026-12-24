@@ -115,8 +115,10 @@ static void free_object(scheme__object *obj)
         scheme__port_finalize((scheme__port *)obj);
     else if (obj->type == SCHEME_TYPE_CONTINUATION)
         free(((scheme__continuation *)obj)->stack);
-    else if (obj->type == SCHEME_TYPE_ENVIRONMENT)
+    else if (obj->type == SCHEME_TYPE_ENVIRONMENT) {
         idmap_free(((scheme__environment *)obj)->cells);
+        idmap_free(((scheme__environment *)obj)->imported);
+    }
     else if (obj->type == SCHEME_TYPE_CODE) {
         free(((scheme__code *)obj)->code);
         free(((scheme__code *)obj)->lines);

@@ -779,15 +779,24 @@ scheme_status scheme__port_begin_read(scheme_value port,
     if (s != SCHEME_OK)
         return s;
     scheme__port *p = port_of(port);
-    if (p->lexer == NULL) {
-        p->lexer = scheme_lexer_new();
-        if (p->lexer == NULL)
-            return SCHEME_ERROR_OUT_OF_MEMORY;
-    }
+    if (p->lexer == NULL && (p->lexer = scheme_lexer_new()) == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
     scheme_lexer_restart(p->lexer, p->position, p->after_cr, p->at_start);
     p->fed = 0;
     p->chunk = BUFFER_SIZE;
     *lexer = p->lexer;
+    return SCHEME_OK;
+}
+
+scheme_status scheme__port_fold_case(scheme_value port)
+{
+    scheme_status s = check(port, SCHEME_PORT_INPUT, false);
+    if (s != SCHEME_OK)
+        return s;
+    scheme__port *p = port_of(port);
+    if (p->lexer == NULL && (p->lexer = scheme_lexer_new()) == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    scheme_lexer_set_fold_case(p->lexer, true);
     return SCHEME_OK;
 }
 

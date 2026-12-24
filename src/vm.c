@@ -7,6 +7,7 @@
 #include "port.h"
 #include "str.h"
 #include "symbol.h"
+#include "unicode.h"
 #include "vector.h"
 
 #include <stdarg.h>
@@ -37,6 +38,7 @@ enum {
     REG_INPUT = SCHEME__VM_INPUT,
     REG_OUTPUT = SCHEME__VM_OUTPUT,
     REG_ERROR = SCHEME__VM_ERROR,
+    REG_COMMAND_LINE = SCHEME__VM_COMMAND_LINE,
     REG_CLOSURE = SCHEME__VM_REGISTER_COUNT,
     REG_ENV,
     REG_RAISE,                  /* the procedure raise */
@@ -74,6 +76,7 @@ struct scheme_vm {
     size_t bad_argument;        /* SIZE_MAX if none */
     char message[256];
     bool running;
+    bool exiting;               /* the stop is an exit */
 };
 
 static const scheme_lexer_position NO_POSITION = { 0, 0 };
@@ -346,6 +349,8 @@ static const char *status_text(scheme_status s)
         return "syntax error";
     case SCHEME_ERROR_UNCAUGHT:
         return "uncaught exception";
+    case SCHEME_EXIT:
+        return "exit";
     }
     return "unknown error";
 }
@@ -409,7 +414,7 @@ static scheme_status call(scheme_vm *vm, size_t base)
             case CONTROL_RESUMED:
                 return SCHEME_OK;
             case CONTROL_STOP:
-                return SCHEME_ERROR_UNCAUGHT;
+                return vm->exiting ? SCHEME_EXIT : SCHEME_ERROR_UNCAUGHT;
             }
             return SCHEME_OK;
         }
@@ -762,6 +767,7 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
     vm->regs[REG_INPUT] = input;
     vm->regs[REG_OUTPUT] = output;
     vm->regs[REG_ERROR] = error;
+    vm->regs[REG_COMMAND_LINE] = scheme_empty_list();
     vm->stack = (scheme__gc_root){ NULL, 0, NULL };
     vm->regs_root = (scheme__gc_root){ vm->regs, REG_COUNT, NULL };
     scheme__gc_push_root(gc, &vm->stack);
@@ -785,6 +791,7 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
         { scheme__port_builtins, &scheme__port_builtin_count },
         { scheme__control_builtins, &scheme__control_builtin_count },
         { scheme__record_builtins, &scheme__record_builtin_count },
+        { scheme__system_builtins, &scheme__system_builtin_count },
     };
     scheme_status s = SCHEME_OK;
     if (!scheme_make_environment(gc, &vm->regs[REG_ENV]))
@@ -932,7 +939,62 @@ scheme_status scheme__vm_raise(scheme_vm *vm, scheme_value obj)
 void scheme__vm_stop(scheme_vm *vm, scheme_value obj)
 {
     vm->regs[REG_RAISED] = obj;
+    vm->exiting = false;
     vm->control = CONTROL_STOP;
+}
+
+void scheme__vm_exit(scheme_vm *vm, scheme_value obj)
+{
+    scheme__vm_stop(vm, obj);
+    vm->exiting = true;
+}
+
+int scheme_vm_exit_code(const scheme_vm *vm)
+{
+    scheme_value obj = vm->regs[REG_RAISED];
+    if (scheme_is_false(obj))
+        return EXIT_FAILURE;
+    if (scheme_is_fixnum(obj))
+        return (int)(scheme_fixnum_value(obj) & 0xff);
+    return EXIT_SUCCESS;
+}
+
+scheme_status scheme_vm_set_command_line(scheme_vm *vm, int argc,
+                                         char *const argv[])
+{
+    scheme_value *line = &vm->regs[REG_COMMAND_LINE];
+    *line = scheme_empty_list();
+    for (int k = argc; k-- > 0;) {
+        /* Bytes that are not UTF-8 become replacement characters. */
+        size_t len = strlen(argv[k]);
+        uint8_t *text = malloc(3 * len + 1);
+        if (text == NULL)
+            return SCHEME_ERROR_OUT_OF_MEMORY;
+        size_t n = 0;
+        for (size_t i = 0; i < len;) {
+            size_t step = 1;
+            while (step <= 4 && i + step <= len
+                   && !unicode_is_valid_utf8((const uint8_t *)argv[k] + i,
+                                             step))
+                step++;
+            if (step <= 4 && i + step <= len) {
+                memcpy(text + n, argv[k] + i, step);
+                n += step;
+                i += step;
+            } else {
+                memcpy(text + n, "\xEF\xBF\xBD", 3);
+                n += 3;
+                i++;
+            }
+        }
+        scheme_value arg;
+        bool ok = scheme_make_string_utf8(vm->gc, text, n, &arg)
+                  && scheme_make_pair(vm->gc, arg, *line, line);
+        free(text);
+        if (!ok)
+            return SCHEME_ERROR_OUT_OF_MEMORY;
+    }
+    return SCHEME_OK;
 }
 
 scheme_lexer_position scheme__vm_position(const scheme_vm *vm)

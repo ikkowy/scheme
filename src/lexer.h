@@ -136,6 +136,9 @@ void scheme_lexer_clear_text(scheme_lexer *lx);
 void scheme_lexer_restart(scheme_lexer *lx, scheme_lexer_position position,
                           bool after_cr, bool at_stream_start);
 
+/** Turns case folding on or off, as #!fold-case and #!no-fold-case do. */
+void scheme_lexer_set_fold_case(scheme_lexer *lx, bool fold_case);
+
 /**
  * Returns the input that no returned token covers yet. It stays valid until
  * the next call of scheme_lexer_feed() or scheme_lexer_restart().

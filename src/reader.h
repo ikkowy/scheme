@@ -48,6 +48,17 @@ scheme_source_map *scheme_source_map_new(void);
 /** Accepts NULL. */
 void scheme_source_map_free(scheme_source_map *map);
 
+/**
+ * Names the file the data come from, which files they include are found
+ * relative to.
+ *
+ * @return false if memory is exhausted.
+ */
+bool scheme_source_map_set_name(scheme_source_map *map, const char *name);
+
+/** The name of the file, or NULL if it has none. */
+const char *scheme_source_map_name(const scheme_source_map *map);
+
 /** Where a list or vector begins. */
 bool scheme_source_map_find(const scheme_source_map *map, scheme_value datum,
                             scheme_lexer_position *out);

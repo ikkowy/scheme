@@ -154,6 +154,12 @@ static void test_symbols(void)
     WRITES(symbol("a b"), "|a b|");
     WRITES(symbol("1"), "|1|");
     WRITES(symbol("+1"), "|+1|");
+    WRITES(symbol("+i"), "|+i|");
+    WRITES(symbol("-inf.0"), "|-inf.0|");
+    WRITES(symbol("+nan.0"), "|+nan.0|");
+    WRITES(symbol("+NaN.0"), "|+NaN.0|");
+    WRITES(symbol("+nan.0abc"), "+nan.0abc");
+    WRITES(symbol("+a"), "+a");
     WRITES(symbol("."), "|.|");
     WRITES(symbol("#a"), "|#a|");
     WRITES(symbol("a|b"), "|a\\|b|");

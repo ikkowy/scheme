@@ -21,6 +21,7 @@ set(SCHEME_BUILTINS
     src/builtins_number.c
     src/builtins_port.c
     src/builtins_record.c
+    src/builtins_system.c
     src/builtins_text.c
     src/builtins_vector.c
 )
@@ -144,3 +145,12 @@ add_test(NAME printer COMMAND test_printer)
 add_executable(test_vm tests/test_vm.c)
 target_link_libraries(test_vm PRIVATE scheme_core)
 add_test(NAME vm COMMAND test_vm)
+
+# Programs run by the interpreter, from a directory other than theirs.
+add_test(NAME program
+    COMMAND scheme ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/main.scm you)
+set_tests_properties(program PROPERTIES
+    PASS_REGULAR_EXPRESSION "^\"hello you\"\ndone\n$")
+add_test(NAME program_error
+    COMMAND scheme ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/error.scm)
+set_tests_properties(program_error PROPERTIES WILL_FAIL TRUE)

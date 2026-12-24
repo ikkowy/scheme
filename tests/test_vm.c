@@ -64,6 +64,10 @@ static void describe(scheme_value port, scheme_status s, scheme_value result,
             write_text(port, "raised: ");
             scheme_write(gc, obj, port, SCHEME_WRITE);
         }
+    } else if (s == SCHEME_EXIT) {
+        char text[32];
+        snprintf(text, sizeof(text), "exit %d", scheme_vm_exit_code(vm));
+        write_text(port, text);
     } else {
         char text[32];
         snprintf(text, sizeof(text), "status %d", (int)s);
@@ -1308,6 +1312,238 @@ static void test_cond_expand(void)
          "(r7rs exact-closed exact-complex ieee-float full-unicode ratios)");
 }
 
+static void write_file(const char *name, const char *text)
+{
+    FILE *f = fopen(name, "w");
+    CHECK(f != NULL);
+    fputs(text, f);
+    CHECK(fclose(f) == 0);
+}
+
+static void test_libraries(void)
+{
+    EVAL("(define-library (hidden) (export pub) (import (scheme base))"
+         " (begin (define (helper) 1) (define (pub) (+ (helper) 1))))"
+         "(import (hidden)) (pub)", "2");
+    EVAL("(import (hidden)) helper",
+         "error: unbound variable helper");
+    EVAL("(define-library (mac) (export m) (import (scheme base))"
+         " (begin (define (secret) 'secret)"
+         " (define-syntax m (syntax-rules () ((_) (secret))))))"
+         "(import (mac)) (let ((secret 'mine)) (m))", "secret");
+    EVAL("(define-library (counter) (export next! (rename n count))"
+         " (import (scheme base))"
+         " (begin (define n 0) (define (next!) (set! n (+ n 1)) n)))"
+         "(import (counter)) (next!) (next!) count", "2");
+    EVAL("(set! count 0)", "1:1: syntax error: cannot assign an imported"
+                           " variable: (set! count 0)");
+    EVAL("(define next! 'mine) (import (prefix (counter) c:))"
+         " (list next! (c:next!))", "(mine 3)");
+    EVAL("(import (only (counter) count)) count", "3");
+    EVAL("(import (rename (only (counter) next!) (next! advance)))"
+         " (advance)", "4");
+    EVAL("(import (except (prefix (counter) k-) k-count)) (k-next!)", "5");
+    EVAL("(define-library (uses-counter) (export twice-next)"
+         " (import (scheme base) (counter))"
+         " (begin (define (twice-next) (next!) (next!))))"
+         "(import (uses-counter)) (twice-next)", "7");
+    EVAL("(define-library (feature) (export which) (import (scheme base))"
+         " (cond-expand (r7rs (begin (define which 'r7rs)))"
+         " (else (begin (define which 'other)))))"
+         "(import (feature)) which", "r7rs");
+    EVAL("(define-library (order) (export value) (import (scheme base))"
+         " (begin (define-syntax twice (syntax-rules () ((_ x) (* 2 x)))))"
+         " (begin (define value (twice 21))))"
+         "(import (order)) value", "42");
+    EVAL("(define-library (empty)) (import (empty))", "");
+    EVAL("(define-library (redefined) (export v) (import (scheme base))"
+         " (begin (define v 1)))"
+         "(define-library (redefined) (export v) (import (scheme base))"
+         " (begin (define v 2)))"
+         "(import (redefined)) v", "2");
+}
+
+static void test_library_errors(void)
+{
+    EVAL("(import (no such library))",
+         "1:9: syntax error: library not found: (no such library)");
+    EVAL("(import (only (scheme base) nothing))",
+         "1:9: syntax error: identifier is not exported: nothing");
+    EVAL("(import (rename (scheme base) (nothing x)))",
+         "1:9: syntax error: identifier is not exported: nothing");
+    EVAL("(import (prefix (scheme base)))",
+         "1:9: syntax error: bad import set: (prefix (scheme base))");
+    EVAL("(import (only (scheme base) 1))",
+         "1:9: syntax error: bad import set: (only (scheme base) 1)");
+    EVAL("(import (1.5))", "1:9: syntax error: bad library name: (1.5)");
+    EVAL("(import)", "1:1: syntax error: bad import: (import)");
+    EVAL("(define-library (undefined) (export missing))",
+         "1:1: syntax error: exported identifier is not defined: missing");
+    EVAL("(define-library (bad-export) (export (rename a)))",
+         "1:30: syntax error: bad export: (rename a)");
+    EVAL("(define-library (bad-decl) (frobnicate))",
+         "1:28: syntax error: bad library declaration: (frobnicate)");
+    EVAL("(define-library (self) (import (self)))",
+         "1:32: syntax error: library imports itself: (self)");
+    EVAL("(define-library)",
+         "1:1: syntax error: bad library definition: (define-library)");
+    EVAL("(define (f) (import (scheme base)) 1)",
+         "1:13: syntax error: import outside of the top level:"
+         " (import (scheme base))");
+    EVAL("(list (define-library (x)))",
+         "1:7: syntax error: define-library outside of the top level:"
+         " (define-library (x))");
+    EVAL("(import (counter)) (import (only (no lib) x))",
+         "1:28: syntax error: library not found: (no lib)");
+    EVAL("(import (undefined))",
+         "1:9: syntax error: library not found: (undefined)");
+}
+
+static void test_library_files(void)
+{
+    write_file("test_vm_lib.sld",
+               "(define-library (test_vm_lib)\n"
+               "  (export greet)\n"
+               "  (import (scheme base))\n"
+               "  (include \"test_vm_lib_body.scm\"))\n");
+    write_file("test_vm_lib_body.scm",
+               "(define (greet name) (string-append \"hello \" name))\n");
+    EVAL("(import (test_vm_lib)) (greet \"you\")", "\"hello you\"");
+    write_file("test_vm_bad.sld", "(define-library (test_vm_bad)\n  (");
+    EVAL("(import (test_vm_bad))",
+         "1:9: syntax error: test_vm_bad.sld:2:3:"
+         " unexpected end of input: (test_vm_bad)");
+    write_file("test_vm_other.sld", "(define-library (something_else))");
+    EVAL("(import (test_vm_other))",
+         "1:9: syntax error: library file does not define it:"
+         " (test_vm_other)");
+    write_file("test_vm_decls.scm", "(export twice)\n"
+                                    "(import (scheme base))\n");
+    write_file("test_vm_decl_lib.sld",
+               "(define-library (test_vm_decl_lib)\n"
+               "  (include-library-declarations \"test_vm_decls.scm\")\n"
+               "  (begin (define (twice x) (* 2 x))))\n");
+    EVAL("(import (test_vm_decl_lib)) (twice 4)", "8");
+    EVAL("(cond-expand ((library (test_vm_lib)) 'yes) (else 'no))", "yes");
+
+    write_file("test_vm_include.scm", "(define included 'yes)\n"
+                                      "(define also 'too)\n");
+    EVAL("(include \"test_vm_include.scm\") (list included also)",
+         "(yes too)");
+    EVAL("(define (f) (include \"test_vm_include.scm\") (list included))"
+         "(f)", "(yes)");
+    write_file("test_vm_include_ci.scm", "(define FOLDED 'Value)\n");
+    EVAL("(include-ci \"test_vm_include_ci.scm\") (list folded)",
+         "(value)");
+    write_file("test_vm_include_ci_bad.scm", "X)\n");
+    EVAL("(include-ci \"test_vm_include_ci_bad.scm\")",
+         "1:1: syntax error: test_vm_include_ci_bad.scm:1:2: unexpected ):"
+         " (include-ci \"test_vm_include_ci_bad.scm\")");
+    write_file("test_vm_include_ci_off.scm",
+               "#!no-fold-case (define Kept 1)\n");
+    EVAL("(include-ci \"test_vm_include_ci_off.scm\") Kept", "1");
+    EVAL("(include \"test_vm_missing.scm\")",
+         "1:1: syntax error: cannot open file \"test_vm_missing.scm\":"
+         " (include \"test_vm_missing.scm\")");
+    write_file("test_vm_include_bad.scm", "(define a 1)\n(if)\n");
+    EVAL("(include \"test_vm_include_bad.scm\")",
+         "2:1: syntax error: bad conditional: (if)");
+    EVAL("(include 5)", "1:1: syntax error: bad file name: 5");
+    EVAL("(include)", "1:1: syntax error: bad include: (include)");
+
+    write_file("test_vm_load.scm",
+               "(define loaded 1)\n"
+               "(define-syntax inc!\n"
+               "  (syntax-rules () ((_ v) (set! v (+ v 1)))))\n"
+               "(inc! loaded)\n");
+    EVAL("(load \"test_vm_load.scm\") loaded", "2");
+    EVAL("(define env (environment '(scheme base)))"
+         "(load \"test_vm_load.scm\" env) (eval 'loaded env)", "2");
+    write_file("test_vm_load_bad.scm", "(define ok 1)\n(if)\n");
+    EVAL("(load \"test_vm_load_bad.scm\")",
+         "2:1: error: bad conditional (if)");
+    write_file("test_vm_load_read.scm", "(define ok 1)\n)\n");
+    EVAL("(guard (e ((read-error? e) (error-object-message e)))"
+         " (load \"test_vm_load_read.scm\"))",
+         "\"%compile-next: 2:1: unexpected )\"");
+
+    const char *files[] = { "test_vm_lib.sld", "test_vm_lib_body.scm",
+                            "test_vm_bad.sld", "test_vm_other.sld",
+                            "test_vm_decls.scm", "test_vm_decl_lib.sld",
+                            "test_vm_include.scm", "test_vm_include_ci.scm",
+                            "test_vm_include_bad.scm",
+                            "test_vm_include_ci_bad.scm",
+                            "test_vm_include_ci_off.scm",
+                            "test_vm_load.scm", "test_vm_load_bad.scm",
+                            "test_vm_load_read.scm" };
+    for (size_t k = 0; k < sizeof(files) / sizeof(files[0]); k++)
+        CHECK(remove(files[k]) == 0);
+}
+
+static void test_environments(void)
+{
+    EVAL("(eval '(+ 1 2) (environment '(scheme base)))", "3");
+    EVAL("(eval '(car '(a)) (environment '(only (scheme base) car quote)))",
+         "a");
+    EVAL("(eval 'cdr (environment '(only (scheme base) car)))",
+         "error: unbound variable cdr");
+    EVAL("(eval '(let ((x 1)) (cond (x => (lambda (v) v)))) (environment))",
+         "1");
+    EVAL("(eval 'car (environment))", "error: unbound variable car");
+    EVAL("(define e (environment '(scheme base))) (eval '(define z 5) e)"
+         "(eval 'z e)", "5");
+    EVAL("(eval '(exact->inexact 1/2) (scheme-report-environment 5))",
+         "0.5");
+    EVAL("(eval '(if #t 'yes) (null-environment 5))", "yes");
+    EVAL("(scheme-report-environment 7)",
+         "error: scheme-report-environment: unsupported version 7");
+    EVAL("(environment '(no lib))",
+         "error: library not found (no lib)");
+}
+
+static void test_process_context(void)
+{
+    EVAL("(exit)", "exit 0");
+    EVAL("(exit 7)", "exit 7");
+    EVAL("(exit #f)", "exit 1");
+    EVAL("(exit 'other)", "exit 0");
+    EVAL("(define trail '()) (dynamic-wind (lambda () #f)"
+         " (lambda () (exit 2)) (lambda () (set! trail 'unwound)))",
+         "exit 2");
+    EVAL("trail", "unwound");
+    EVAL("(dynamic-wind (lambda () #f) (lambda () (emergency-exit 3))"
+         " (lambda () (set! trail 'again)))", "exit 3");
+    EVAL("trail", "unwound");
+    EVAL("(command-line)", "()");
+    char *argv[] = { "program", "first", "s\xC3\xBC\xFF" };
+    CHECK_EQ_INT(scheme_vm_set_command_line(vm, 3, argv), SCHEME_OK);
+    EVAL("(command-line)", "(\"program\" \"first\" \"s\xC3\xBC\xEF\xBF\xBD\")");
+    EVAL("(set-car! (command-line) 'x) (car (command-line))",
+         "\"program\"");
+    EVAL("(string? (get-environment-variable \"PATH\"))", "#t");
+    EVAL("(get-environment-variable \"NO_SUCH_VARIABLE_HOPEFULLY\")", "#f");
+    EVAL("(equal? (cdr (assoc \"PATH\" (get-environment-variables)))"
+         " (get-environment-variable \"PATH\"))", "#t");
+    EVAL("(get-environment-variable 'path)",
+         "1:1: error: get-environment-variable: wrong type of argument path");
+    EVAL("(exact-integer? (current-jiffy))", "#t");
+    EVAL("(jiffies-per-second)", "1000000000");
+    EVAL("(let ((a (current-jiffy))) (<= a (current-jiffy)))", "#t");
+    EVAL("(and (inexact? (current-second)) (> (current-second) 1e9))",
+         "#t");
+}
+
+static void test_deep_requirements(void)
+{
+    char *req = nested("(not ", "r7rs", ")", 100000);
+    char *text = malloc(strlen(req) + 64);
+    CHECK(text != NULL);
+    sprintf(text, "(cond-expand (%s 'even) (else 'odd))", req);
+    EVAL(text, "even");
+    free(text);
+    free(req);
+}
+
 static void test_garbage(void)
 {
     /* Collections run while the machine allocates in many ways. */
@@ -1430,6 +1666,12 @@ int main(void)
     test_records();
     test_promises();
     test_cond_expand();
+    test_libraries();
+    test_library_errors();
+    test_library_files();
+    test_environments();
+    test_process_context();
+    test_deep_requirements();
     test_garbage();
     test_redefinition();
     test_apply_from_c();

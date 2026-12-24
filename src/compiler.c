@@ -9,7 +9,9 @@
 #include "syntax.h"
 #include "vector.h"
 
+#include <stdarg.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -51,6 +53,7 @@ struct lambda {
     size_t free_count;
     size_t free_cap;
     scheme_value name;
+    scheme_value env;           /* where its global variables are */
     struct node *body;
 };
 
@@ -87,9 +90,14 @@ enum {
     KEY_DEFINE_SYNTAX, KEY_LET_SYNTAX, KEY_LETREC_SYNTAX, KEY_SYNTAX_RULES,
     KEY_SYNTAX_ERROR, KEY_LET, KEY_LET_STAR, KEY_LETREC, KEY_LETREC_STAR,
     KEY_COND, KEY_CASE, KEY_AND, KEY_OR, KEY_WHEN, KEY_UNLESS, KEY_DO,
-    KEY_QUASIQUOTE, KEY_COUNT,
+    KEY_QUASIQUOTE, KEY_IMPORT, KEY_DEFINE_LIBRARY, KEY_INCLUDE,
+    KEY_INCLUDE_CI, KEY_COND_EXPAND, KEY_COUNT,
     /* Auxiliary syntax, which is not a keyword of its own. */
     SYM_ELSE = KEY_COUNT, SYM_ARROW, SYM_UNQUOTE, SYM_UNQUOTE_SPLICING,
+    /* Modifiers of import sets, in this order. */
+    SYM_ONLY, SYM_EXCEPT, SYM_PREFIX, SYM_RENAME,
+    /* The variable that holds the libraries. */
+    SYM_LIBRARIES,
     SYMBOL_COUNT,
     /* What head_of() returns for a macro use. */
     HEAD_MACRO = SYMBOL_COUNT
@@ -99,10 +107,18 @@ static const char *const SYMBOLS[SYMBOL_COUNT] = {
     "quote", "lambda", "if", "set!", "define", "begin", "define-syntax",
     "let-syntax", "letrec-syntax", "syntax-rules", "syntax-error", "let",
     "let*", "letrec", "letrec*", "cond", "case", "and", "or", "when",
-    "unless", "do", "quasiquote", "else", "=>", "unquote", "unquote-splicing"
+    "unless", "do", "quasiquote", "import", "define-library", "include",
+    "include-ci", "cond-expand", "else", "=>", "unquote", "unquote-splicing",
+    "only", "except", "prefix", "rename", "%libraries"
 };
 
-typedef enum { PARSE_EXPRESSION, PARSE_TOPLEVEL, PARSE_BODY } parse_kind;
+typedef enum {
+    PARSE_EXPRESSION,
+    PARSE_TOPLEVEL,
+    PARSE_BODY,
+    PARSE_IMPORT,
+    PARSE_LIBRARY
+} parse_kind;
 
 typedef struct {
     parse_kind kind;
@@ -110,7 +126,8 @@ typedef struct {
     scheme_lexer_position position;
     lambda *scope;
     node **dest;
-    scheme_value name;          /* for a lambda, the variable it defines */
+    /* For a lambda, the variable it defines; for a library, its record. */
+    scheme_value name;
 } parse_task;
 
 typedef enum { CONTEXT_VALUE, CONTEXT_EFFECT, CONTEXT_TAIL } context;
@@ -149,10 +166,17 @@ typedef struct {
     builder *inner;
 } gen_task;
 
+/* A file read during the compilation, with where its data came from. */
+typedef struct source_file {
+    scheme_source_map *map;
+    struct source_file *next;
+} source_file;
+
 typedef struct {
     scheme_gc *gc;
     scheme_value env;
     const scheme_source_map *map;
+    source_file *files;
     scheme_syntax_error *error;
     scheme_value symbols[SYMBOL_COUNT];
     scheme_value system;        /* where core identifiers refer to */
@@ -234,13 +258,33 @@ static scheme_status syntax_error(compiler *c, const char *message,
     return SCHEME_ERROR_SYNTAX;
 }
 
-/* Where the car of a pair was read, or the fallback, as in expansions. */
+static bool find_position(const compiler *c, scheme_value v, bool car,
+                          scheme_lexer_position *p)
+{
+    if (c->map != NULL && (car ? scheme_source_map_find_car(c->map, v, p)
+                               : scheme_source_map_find(c->map, v, p)))
+        return true;
+    for (const source_file *f = c->files; f != NULL; f = f->next) {
+        if (car ? scheme_source_map_find_car(f->map, v, p)
+                : scheme_source_map_find(f->map, v, p))
+            return true;
+    }
+    return false;
+}
+
+/*
+ * Where the car of a pair was read, or else the list or vector in it, as
+ * in expansions; otherwise the fallback.
+ */
 static scheme_lexer_position car_position(const compiler *c,
                                           scheme_value pair,
                                           scheme_lexer_position fallback)
 {
     scheme_lexer_position p;
-    if (c->map != NULL && scheme_source_map_find_car(c->map, pair, &p))
+    scheme_value item = scheme_car(pair);
+    if (find_position(c, pair, true, &p)
+        || ((scheme_is_pair(item) || scheme_is_vector(item))
+            && find_position(c, item, false, &p)))
         return p;
     return fallback;
 }
@@ -329,7 +373,7 @@ static void resolve_in(const compiler *c, lambda *scope, scheme_value env,
 static void resolve(const compiler *c, lambda *scope, scheme_value id,
                     denotation *d)
 {
-    resolve_in(c, scope, c->env, id, d);
+    resolve_in(c, scope, scope->env, id, d);
 }
 
 /*
@@ -440,6 +484,7 @@ static lambda *new_lambda(compiler *c, lambda *parent, scheme_value name)
     if (l == NULL)
         return NULL;
     l->parent = parent;
+    l->env = parent != NULL ? parent->env : c->env;
     l->name = scheme__is_identifier(name) ? scheme__identifier_symbol(name)
                                           : name;
     l->next_allocated = c->lambdas;
@@ -628,8 +673,9 @@ static scheme_status parse_global_definition(compiler *c,
         return syntax_error(c, "cannot define a keyword", t->form,
                             t->position);
     node *n = new_node(c, NODE_DEFINE_GLOBAL, t->position, 1);
-    if (n == NULL || !scheme__environment_cell(c->gc, c->env, symbol,
-                                               &n->value))
+    if (n == NULL
+        || !scheme__environment_own_cell(c->gc, t->scope->env, symbol,
+                                         &n->value))
         return SCHEME_ERROR_OUT_OF_MEMORY;
     *t->dest = n;
     if (procedure)
@@ -718,6 +764,9 @@ static scheme_status parse_assignment(compiler *c, const parse_task *t)
         if (s != SCHEME_OK)
             return s;
     } else {
+        if (scheme__environment_is_imported(d.env, d.symbol))
+            return syntax_error(c, "cannot assign an imported variable",
+                                t->form, t->position);
         n = new_node(c, NODE_SET_GLOBAL, t->position, 1);
         if (n == NULL
             || !scheme__environment_cell(c->gc, d.env, d.symbol,
@@ -1387,6 +1436,925 @@ static scheme_status rewrite_quasiquote(compiler *c, const parse_task *t,
     return s;
 }
 
+/* Files, features and libraries. */
+
+const char *const scheme__features[] = {
+    "r7rs", "exact-closed", "exact-complex", "ieee-float", "full-unicode",
+    "ratios"
+};
+
+const size_t scheme__feature_count =
+    sizeof(scheme__features) / sizeof(scheme__features[0]);
+
+/* Fails with a message made like printf(), for messages with names. */
+static scheme_status syntax_error_text(compiler *c, scheme_value form,
+                                       scheme_lexer_position position,
+                                       const char *format, ...)
+{
+    scheme_status s = syntax_error(c, "", form, position);
+    if (c->error != NULL) {
+        va_list ap;
+        va_start(ap, format);
+        vsnprintf(c->error->text, sizeof(c->error->text), format, ap);
+        va_end(ap);
+        c->error->message = c->error->text;
+    }
+    return s;
+}
+
+static bool has_name(scheme_value v, const char *name)
+{
+    if (!scheme__is_identifier(v))
+        return false;
+    size_t len;
+    const uint8_t *s =
+        scheme_symbol_name_utf8(scheme__identifier_symbol(v), &len);
+    return len == strlen(name) && memcmp(s, name, len) == 0;
+}
+
+/* The name of the file a form was read from, or NULL if unknown. */
+static const char *origin_of(const compiler *c, scheme_value form)
+{
+    scheme_lexer_position p;
+    for (const source_file *f = c->files; f != NULL; f = f->next) {
+        if (scheme_source_map_find(f->map, form, &p))
+            return scheme_source_map_name(f->map);
+    }
+    return c->map != NULL ? scheme_source_map_name(c->map) : NULL;
+}
+
+/* A malloc'd path of name in the directory of the file origin. */
+static char *relative_path(const char *origin, const char *name)
+{
+    size_t dir = 0;
+    if (name[0] != '/' && origin != NULL) {
+        const char *slash = strrchr(origin, '/');
+        if (slash != NULL)
+            dir = (size_t)(slash - origin) + 1;
+    }
+    size_t n = strlen(name);
+    char *path = malloc(dir + n + 1);
+    if (path == NULL)
+        return NULL;
+    if (dir > 0)
+        memcpy(path, origin, dir);
+    memcpy(path + dir, name, n + 1);
+    return path;
+}
+
+/* A string as a malloc'd C string; *out is NULL if it holds a NUL. */
+static scheme_status c_string(scheme_value string, char **out)
+{
+    size_t len = scheme_string_utf8_length(string);
+    char *s = malloc(len + 1);
+    if (s == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    scheme_string_to_utf8(string, (uint8_t *)s);
+    s[len] = '\0';
+    if (strlen(s) != len) {
+        free(s);
+        s = NULL;
+    }
+    *out = s;
+    return SCHEME_OK;
+}
+
+/* The bytes of a file, malloc'd. */
+static bool slurp(FILE *f, uint8_t **out, size_t *len)
+{
+    size_t n = 0, cap = 4096;
+    uint8_t *text = malloc(cap);
+    if (text == NULL)
+        return false;
+    for (;;) {
+        if (n == cap) {
+            uint8_t *bigger = realloc(text, cap * 2);
+            if (bigger == NULL) {
+                free(text);
+                return false;
+            }
+            text = bigger;
+            cap *= 2;
+        }
+        size_t got = fread(text + n, 1, cap - n, f);
+        n += got;
+        if (got == 0)
+            break;
+    }
+    *out = text;
+    *len = n;
+    return true;
+}
+
+/*
+ * Reads the data of a file into a list that stays in keep. form is what
+ * asks for the file, for errors.
+ */
+static scheme_status read_file(compiler *c, const char *path, bool fold_case,
+                               scheme_value form,
+                               scheme_lexer_position position,
+                               scheme_value *out)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL)
+        return syntax_error_text(c, form, position,
+                                 "cannot open file \"%s\"", path);
+    uint8_t *text;
+    size_t len;
+    bool ok = slurp(f, &text, &len);
+    bool failed = ok && ferror(f);
+    fclose(f);
+    if (!ok)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    if (failed) {
+        free(text);
+        return syntax_error_text(c, form, position,
+                                 "cannot read file \"%s\"", path);
+    }
+    scheme_value port;
+    scheme_status s = scheme_open_input_utf8(c->gc, text, len, &port);
+    free(text);
+    if (s == SCHEME_OK && fold_case)
+        s = scheme__port_fold_case(port);
+    if (s != SCHEME_OK)
+        return s;
+    source_file *file = malloc(sizeof(*file));
+    scheme_source_map *map = scheme_source_map_new();
+    if (file == NULL || map == NULL || !scheme_source_map_set_name(map, path)) {
+        free(file);
+        scheme_source_map_free(map);
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    }
+    file->map = map;
+    file->next = c->files;
+    c->files = file;
+
+    SCHEME_GC_PROTECT(c->gc, port);
+    size_t start = c->keep.root.count;
+    for (;;) {
+        scheme_value datum;
+        scheme_read_error error;
+        s = scheme_read(c->gc, port, map, &datum, &error);
+        if (s == SCHEME_ERROR_READ)
+            s = syntax_error_text(c, form, position, "%s:%u:%u: %s", path,
+                                  (unsigned)error.position.line,
+                                  (unsigned)error.position.column,
+                                  scheme_read_error_message(&error));
+        if (s != SCHEME_OK || scheme_is_eof(datum))
+            break;
+        s = keep(c, datum);
+        if (s != SCHEME_OK)
+            break;
+    }
+    SCHEME_GC_UNPROTECT(c->gc, port);
+    size_t n = c->keep.root.count - start;
+    scheme_value *items = malloc((n > 0 ? n : 1) * sizeof(*items));
+    if (s == SCHEME_OK && items == NULL)
+        s = SCHEME_ERROR_OUT_OF_MEMORY;
+    if (s == SCHEME_OK) {
+        memcpy(items, &c->keep.root.values[start], n * sizeof(*items));
+        s = klist_tail(c, out, n, items, scheme_empty_list());
+    }
+    free(items);
+    return s;
+}
+
+/* The data of the files that strings name, in one list. */
+static scheme_status read_files(compiler *c, scheme_value form,
+                                scheme_value names, bool fold_case,
+                                scheme_lexer_position position,
+                                scheme_value *out)
+{
+    const char *origin = origin_of(c, form);
+    scheme_value *files;
+    size_t n;
+    scheme_status s = list_items(names, &files, &n);
+    if (s == SCHEME_ERROR_SYNTAX || (s == SCHEME_OK && n == 0)) {
+        if (s == SCHEME_OK)
+            free(files);
+        return syntax_error(c, "bad include", form, position);
+    }
+    if (s != SCHEME_OK)
+        return s;
+    /* Each file's data go before what the later files give. */
+    scheme_value all = scheme_empty_list();
+    for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
+        char *name = NULL, *path = NULL;
+        if (scheme_is_string(files[k]))
+            s = c_string(files[k], &name);
+        if (s == SCHEME_OK && name == NULL)
+            s = syntax_error(c, "bad file name", files[k], position);
+        if (s == SCHEME_OK) {
+            path = relative_path(origin, name);
+            if (path == NULL)
+                s = SCHEME_ERROR_OUT_OF_MEMORY;
+        }
+        scheme_value data, *items = NULL;
+        size_t m = 0;
+        if (s == SCHEME_OK)
+            s = read_file(c, path, fold_case, form, position, &data);
+        if (s == SCHEME_OK)
+            s = list_items(data, &items, &m);
+        if (s == SCHEME_OK)
+            s = klist_tail(c, &all, m, items, all);
+        free(items);
+        free(path);
+        free(name);
+    }
+    free(files);
+    if (s == SCHEME_OK)
+        *out = all;
+    return s;
+}
+
+/* (include "file" ...) becomes (begin data ...). */
+static scheme_status rewrite_include(compiler *c, const parse_task *t,
+                                     bool fold_case, scheme_value *out)
+{
+    scheme_value data, begin_id;
+    scheme_status s = read_files(c, t->form, scheme_cdr(t->form), fold_case,
+                                 t->position, &data);
+    if (s == SCHEME_OK)
+        s = core(c, KEY_BEGIN, &begin_id);
+    return s != SCHEME_OK ? s : kcons(c, begin_id, data, out);
+}
+
+/* Checks a library name and gives it as a datum. */
+static scheme_status library_name(compiler *c, scheme_value name,
+                                  scheme_lexer_position position,
+                                  scheme_value *out)
+{
+    size_t n;
+    if (!list_length(name, &n) || n == 0)
+        return syntax_error(c, "bad library name", name, position);
+    for (scheme_value l = name; scheme_is_pair(l); l = scheme_cdr(l)) {
+        scheme_value part = scheme_car(l);
+        if (!scheme__is_identifier(part)
+            && !(scheme_is_fixnum(part) && scheme_fixnum_value(part) >= 0))
+            return syntax_error(c, "bad library name", name, position);
+    }
+    return scheme__syntax_to_datum(c->gc, &c->keep, name, out);
+}
+
+static bool is_same_name(scheme_value a, scheme_value b)
+{
+    for (; scheme_is_pair(a) && scheme_is_pair(b);
+         a = scheme_cdr(a), b = scheme_cdr(b)) {
+        if (!scheme_is_eq(scheme_car(a), scheme_car(b)))
+            return false;
+    }
+    return scheme_is_empty_list(a) && scheme_is_empty_list(b);
+}
+
+/*
+ * The libraries are records #(name environment exports loaded?) in a list
+ * in a variable of the standard environment. An environment of #f is the
+ * standard one; an export is a symbol or (external . internal).
+ */
+enum { LIB_NAME, LIB_ENV, LIB_EXPORTS, LIB_LOADED, LIB_SIZE };
+
+static scheme_value registry(const compiler *c)
+{
+    scheme_value cell;
+    if (!scheme__environment_find(c->system, c->symbols[SYM_LIBRARIES],
+                                  &cell))
+        return scheme_empty_list();
+    scheme_value list = scheme__cell_of(cell)->value;
+    return scheme_is_pair(list) ? list : scheme_empty_list();
+}
+
+static scheme_value find_library(const compiler *c, scheme_value name)
+{
+    for (scheme_value l = registry(c); scheme_is_pair(l); l = scheme_cdr(l)) {
+        scheme_value record = scheme_car(l);
+        if (scheme_is_vector(record) && scheme_vector_length(record) == LIB_SIZE
+            && is_same_name(scheme_vector_ref(record, LIB_NAME), name))
+            return record;
+    }
+    return scheme_false();
+}
+
+static scheme_status register_library(compiler *c, scheme_value name,
+                                      scheme_value env, scheme_value *out)
+{
+    scheme_value record, cell, list;
+    if (!scheme_make_vector(c->gc, LIB_SIZE, scheme_false(), &record))
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    scheme_vector_set(record, LIB_NAME, name);
+    scheme_vector_set(record, LIB_ENV, env);
+    scheme_vector_set(record, LIB_EXPORTS, scheme_empty_list());
+    scheme_status s = keep(c, record);
+    if (s == SCHEME_OK
+        && !scheme__environment_cell(c->gc, c->system,
+                                     c->symbols[SYM_LIBRARIES], &cell))
+        s = SCHEME_ERROR_OUT_OF_MEMORY;
+    if (s == SCHEME_OK)
+        s = kcons(c, record, registry(c), &list);
+    if (s == SCHEME_OK) {
+        scheme__cell_of(cell)->value = list;
+        *out = record;
+    }
+    return s;
+}
+
+/* The file of a library, malloc'd, or NULL if there is none. */
+static char *library_file(scheme_value name, const char *origin)
+{
+    size_t len = 0;
+    for (scheme_value l = name; scheme_is_pair(l); l = scheme_cdr(l)) {
+        size_t n = 24;
+        if (scheme_is_symbol(scheme_car(l)))
+            scheme_symbol_name_utf8(scheme_car(l), &n);
+        len += n + 1;
+    }
+    char *relative = malloc(len + 4);
+    if (relative == NULL)
+        return NULL;
+    char *p = relative;
+    for (scheme_value l = name; scheme_is_pair(l); l = scheme_cdr(l)) {
+        if (p != relative)
+            *p++ = '/';
+        size_t n;
+        if (scheme_is_symbol(scheme_car(l))) {
+            const uint8_t *s = scheme_symbol_name_utf8(scheme_car(l), &n);
+            memcpy(p, s, n);
+        } else {
+            n = (size_t)sprintf(p, "%ld",
+                                (long)scheme_fixnum_value(scheme_car(l)));
+        }
+        p += n;
+    }
+    strcpy(p, ".sld");
+
+    /* Next to the importing file, along the search path, then here. */
+    const char *search = getenv("SCHEME_LIBRARY_PATH");
+    char *found = NULL;
+    for (int round = 0; found == NULL && round < 3; round++) {
+        const char *dirs = round == 0   ? (origin != NULL ? "" : NULL)
+                           : round == 1 ? search
+                                        : "";
+        while (found == NULL && dirs != NULL) {
+            const char *end = strchr(dirs, ':');
+            size_t n = end != NULL ? (size_t)(end - dirs) : strlen(dirs);
+            char *path = malloc(n + strlen(relative) + 2);
+            if (path == NULL)
+                break;
+            memcpy(path, dirs, n);
+            path[n] = '\0';
+            if (n > 0)
+                strcat(path, "/");
+            strcat(path, relative);
+            char *full = round == 0 ? relative_path(origin, path) : path;
+            if (round == 0)
+                free(path);
+            FILE *f = full != NULL ? fopen(full, "rb") : NULL;
+            if (f != NULL) {
+                fclose(f);
+                found = full;
+            } else {
+                free(full);
+            }
+            dirs = end != NULL ? end + 1 : NULL;
+        }
+    }
+    free(relative);
+    return found;
+}
+
+static bool has_feature(scheme_value id)
+{
+    for (size_t k = 0; k < scheme__feature_count; k++) {
+        if (has_name(id, scheme__features[k]))
+            return true;
+    }
+    return false;
+}
+
+typedef struct {
+    scheme_value rest;          /* requirements still to combine */
+    bool is_or;
+    bool is_not;
+    bool value;
+} requirement_frame;
+
+/* Evaluates a feature requirement of cond-expand. */
+static scheme_status evaluate_requirement(compiler *c, scheme_value form,
+                                          scheme_value requirement,
+                                          scheme_lexer_position position,
+                                          bool *out)
+{
+    requirement_frame *frames = NULL;
+    size_t depth = 0, cap = 0;
+    scheme_value next = requirement;
+    bool pending = true, have = false, value = false;
+    scheme_status s = SCHEME_OK;
+    for (;;) {
+        if (pending) {
+            pending = false;
+            size_t n;
+            if (scheme__is_identifier(next)) {
+                value = has_feature(next);
+                have = true;
+            } else if (!list_length(next, &n) || n == 0) {
+                s = syntax_error(c, "bad feature requirement", form,
+                                 position);
+            } else if (has_name(scheme_car(next), "library") && n == 2) {
+                scheme_value name;
+                s = library_name(c, second(next), position, &name);
+                char *file = NULL;
+                if (s == SCHEME_OK && scheme_is_false(find_library(c, name)))
+                    file = library_file(name, origin_of(c, form));
+                value = s == SCHEME_OK
+                        && (file != NULL
+                            || !scheme_is_false(find_library(c, name)));
+                free(file);
+                have = true;
+            } else if (has_name(scheme_car(next), "and")
+                       || has_name(scheme_car(next), "or")
+                       || (has_name(scheme_car(next), "not") && n == 2)) {
+                if (depth == cap
+                    && !grow((void **)&frames, &cap, sizeof(*frames), 8)) {
+                    s = SCHEME_ERROR_OUT_OF_MEMORY;
+                } else {
+                    bool is_or = has_name(scheme_car(next), "or");
+                    frames[depth++] = (requirement_frame){
+                        scheme_cdr(next), is_or,
+                        has_name(scheme_car(next), "not"), !is_or
+                    };
+                }
+            } else {
+                s = syntax_error(c, "bad feature requirement", form,
+                                 position);
+            }
+            if (s != SCHEME_OK)
+                break;
+        }
+        if (have) {
+            have = false;
+            if (depth == 0) {
+                *out = value;
+                break;
+            }
+            requirement_frame *top = &frames[depth - 1];
+            top->value = top->is_not  ? !value
+                         : top->is_or ? top->value || value
+                                      : top->value && value;
+        }
+        requirement_frame *top = &frames[depth - 1];
+        if (scheme_is_pair(top->rest)) {
+            next = scheme_car(top->rest);
+            top->rest = scheme_cdr(top->rest);
+            pending = true;
+        } else {
+            value = top->value;
+            depth--;
+            have = true;
+        }
+    }
+    free(frames);
+    return s;
+}
+
+/* The forms of the first clause of a cond-expand whose requirement holds. */
+static scheme_status choose_clause(compiler *c, scheme_value form,
+                                   scheme_lexer_position position,
+                                   scheme_value *out)
+{
+    size_t n;
+    if (!list_length(form, &n))
+        return syntax_error(c, "bad cond-expand", form, position);
+    *out = scheme_empty_list();
+    for (scheme_value l = scheme_cdr(form); scheme_is_pair(l);
+         l = scheme_cdr(l)) {
+        scheme_value clause = scheme_car(l);
+        if (!list_length(clause, &n) || n == 0)
+            return syntax_error(c, "bad cond-expand clause", clause,
+                                position);
+        bool holds = true;
+        if (!has_name(scheme_car(clause), "else")) {
+            scheme_status s = evaluate_requirement(c, clause,
+                                                   scheme_car(clause),
+                                                   position, &holds);
+            if (s != SCHEME_OK)
+                return s;
+        } else if (!scheme_is_empty_list(scheme_cdr(l))) {
+            return syntax_error(c, "bad cond-expand clause", clause,
+                                position);
+        }
+        if (holds) {
+            *out = scheme_cdr(clause);
+            break;
+        }
+    }
+    return SCHEME_OK;
+}
+
+static scheme_status rewrite_cond_expand(compiler *c, const parse_task *t,
+                                         scheme_value *out)
+{
+    scheme_value forms, begin_id;
+    scheme_status s = choose_clause(c, t->form, t->position, &forms);
+    if (s == SCHEME_OK)
+        s = core(c, KEY_BEGIN, &begin_id);
+    return s != SCHEME_OK ? s : kcons(c, begin_id, forms, out);
+}
+
+/* What an import set binds: a name and the variable of the library. */
+typedef struct {
+    scheme_value name;
+    scheme_value internal;
+} import_binding;
+
+static int modifier_of(const compiler *c, scheme_value set)
+{
+    size_t n;
+    if (!scheme_is_pair(set) || !scheme__is_identifier(scheme_car(set))
+        || !list_length(set, &n) || n < 2 || !scheme_is_pair(second(set)))
+        return -1;
+    scheme_value head = scheme__identifier_symbol(scheme_car(set));
+    for (int k = SYM_ONLY; k <= SYM_RENAME; k++) {
+        if (scheme_is_eq(head, c->symbols[k]))
+            return k;
+    }
+    return -1;
+}
+
+static scheme_status import_library_name(compiler *c, scheme_value set,
+                                         scheme_lexer_position position,
+                                         scheme_value *out)
+{
+    while (modifier_of(c, set) >= 0)
+        set = second(set);
+    return library_name(c, set, position, out);
+}
+
+static size_t find_binding(const import_binding *b, size_t n,
+                           scheme_value name)
+{
+    for (size_t k = 0; k < n; k++) {
+        if (scheme_is_eq(b[k].name, name))
+            return k;
+    }
+    return SIZE_MAX;
+}
+
+static scheme_status prefixed(compiler *c, scheme_value prefix,
+                              scheme_value name, scheme_value *out)
+{
+    size_t lp, ln;
+    const uint8_t *p = scheme_symbol_name_utf8(prefix, &lp);
+    const uint8_t *n = scheme_symbol_name_utf8(name, &ln);
+    uint8_t *text = malloc(lp + ln + 1);
+    if (text == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    memcpy(text, p, lp);
+    memcpy(text + lp, n, ln);
+    bool ok = scheme_intern_utf8(c->gc, text, lp + ln, out);
+    free(text);
+    return ok ? keep(c, *out) : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
+/* Applies one modifier of an import set to its bindings. */
+static scheme_status modify(compiler *c, scheme_value modifier, int kind,
+                            import_binding *b, size_t *count,
+                            scheme_lexer_position position)
+{
+    scheme_value args = scheme_cdr(scheme_cdr(modifier));
+    size_t n = *count;
+    if (kind == SYM_PREFIX) {
+        if (!scheme_is_pair(args) || !scheme_is_empty_list(scheme_cdr(args))
+            || !scheme__is_identifier(scheme_car(args)))
+            return syntax_error(c, "bad import set", modifier, position);
+        scheme_value prefix = scheme__identifier_symbol(scheme_car(args));
+        for (size_t k = 0; k < n; k++) {
+            scheme_status s = prefixed(c, prefix, b[k].name, &b[k].name);
+            if (s != SCHEME_OK)
+                return s;
+        }
+        return SCHEME_OK;
+    }
+    bool *chosen = calloc(n > 0 ? n : 1, sizeof(*chosen));
+    if (chosen == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    scheme_status s = SCHEME_OK;
+    for (scheme_value l = args; s == SCHEME_OK && scheme_is_pair(l);
+         l = scheme_cdr(l)) {
+        scheme_value from = scheme_car(l), to = scheme_false();
+        size_t m;
+        if (kind == SYM_RENAME) {
+            if (!list_length(from, &m) || m != 2
+                || !scheme__is_identifier(second(from))) {
+                s = syntax_error(c, "bad import set", modifier, position);
+                break;
+            }
+            to = scheme__identifier_symbol(second(from));
+            from = scheme_car(from);
+        }
+        if (!scheme__is_identifier(from)) {
+            s = syntax_error(c, "bad import set", modifier, position);
+            break;
+        }
+        size_t k = find_binding(b, n, scheme__identifier_symbol(from));
+        if (k == SIZE_MAX) {
+            s = syntax_error(c, "identifier is not exported", from,
+                             position);
+            break;
+        }
+        chosen[k] = true;
+        if (kind == SYM_RENAME)
+            b[k].name = to;
+    }
+    if (s == SCHEME_OK && kind != SYM_RENAME) {
+        size_t kept = 0;
+        for (size_t k = 0; k < n; k++) {
+            if (chosen[k] == (kind == SYM_ONLY))
+                b[kept++] = b[k];
+        }
+        *count = kept;
+    }
+    free(chosen);
+    return s;
+}
+
+/* Binds in the scope's environment what an import set imports. */
+static scheme_status apply_import(compiler *c, const parse_task *t,
+                                  scheme_value set, scheme_value record,
+                                  scheme_lexer_position position)
+{
+    scheme_value *modifiers = NULL;
+    size_t mods = 0, mods_cap = 0;
+    scheme_status s = SCHEME_OK;
+    for (; modifier_of(c, set) >= 0; set = second(set)) {
+        if (mods == mods_cap
+            && !grow((void **)&modifiers, &mods_cap, sizeof(*modifiers), 4)) {
+            free(modifiers);
+            return SCHEME_ERROR_OUT_OF_MEMORY;
+        }
+        modifiers[mods++] = set;
+    }
+    scheme_value exports = scheme_vector_ref(record, LIB_EXPORTS);
+    size_t n = 0;
+    for (scheme_value l = exports; scheme_is_pair(l); l = scheme_cdr(l))
+        n++;
+    import_binding *b = malloc((n > 0 ? n : 1) * sizeof(*b));
+    if (b == NULL)
+        s = SCHEME_ERROR_OUT_OF_MEMORY;
+    size_t k = 0;
+    for (scheme_value l = exports; s == SCHEME_OK && scheme_is_pair(l);
+         l = scheme_cdr(l), k++) {
+        scheme_value e = scheme_car(l);
+        b[k] = scheme_is_pair(e) ? (import_binding){ scheme_car(e),
+                                                     scheme_cdr(e) }
+                                 : (import_binding){ e, e };
+    }
+    for (size_t m = mods; s == SCHEME_OK && m-- > 0;)
+        s = modify(c, modifiers[m], modifier_of(c, modifiers[m]), b, &n,
+                   position);
+    scheme_value env = scheme_vector_ref(record, LIB_ENV);
+    if (scheme_is_false(env))
+        env = c->system;
+    for (k = 0; s == SCHEME_OK && k < n; k++) {
+        scheme_value cell;
+        if (!scheme__environment_cell(c->gc, env, b[k].internal, &cell)
+            || !scheme__environment_link(c->gc, t->scope->env, b[k].name,
+                                         cell))
+            s = SCHEME_ERROR_OUT_OF_MEMORY;
+    }
+    free(b);
+    free(modifiers);
+    return s;
+}
+
+static node *unspecified_node(compiler *c, scheme_lexer_position position)
+{
+    node *n = new_node(c, NODE_CONST, position, 0);
+    if (n != NULL)
+        n->value = scheme_unspecified();
+    return n;
+}
+
+/* Parses forms as top-level forms of scope into *dest. */
+static scheme_status parse_toplevel_forms(compiler *c, scheme_value forms,
+                                          lambda *scope, node **dest,
+                                          scheme_lexer_position position)
+{
+    size_t n = 0;
+    for (scheme_value l = forms; scheme_is_pair(l); l = scheme_cdr(l))
+        n++;
+    node *seq = n > 0 ? new_node(c, NODE_SEQUENCE, position, n)
+                      : unspecified_node(c, position);
+    if (seq == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    *dest = seq;
+    return n > 0 ? parse_items(c, PARSE_TOPLEVEL, forms, scope, seq, 0,
+                               position)
+                 : SCHEME_OK;
+}
+
+/*
+ * The import sets in t->form. A library that is not there yet is loaded
+ * from its file first, whose code runs before what imports it. t->name is
+ * the name of the library loaded last, to tell if its file lacks it.
+ */
+static scheme_status parse_import(compiler *c, const parse_task *t)
+{
+    for (scheme_value sets = t->form; scheme_is_pair(sets);
+         sets = scheme_cdr(sets)) {
+        scheme_value set = scheme_car(sets), name;
+        scheme_lexer_position position = car_position(c, sets, t->position);
+        scheme_status s = import_library_name(c, set, position, &name);
+        if (s != SCHEME_OK)
+            return s;
+        scheme_value record = find_library(c, name);
+        if (scheme_is_false(record)) {
+            if (!scheme_is_false(t->name) && is_same_name(t->name, name))
+                return syntax_error(c, "library file does not define it",
+                                    name, position);
+            char *path = library_file(name, origin_of(c, set));
+            if (path == NULL)
+                return syntax_error(c, "library not found", name,
+                                    position);
+            scheme_value forms;
+            s = read_file(c, path, false, set, position, &forms);
+            free(path);
+            node *seq = new_node(c, NODE_SEQUENCE, position, 2);
+            if (s == SCHEME_OK && seq == NULL)
+                s = SCHEME_ERROR_OUT_OF_MEMORY;
+            if (s == SCHEME_OK) {
+                *t->dest = seq;
+                s = push_parse(c, PARSE_IMPORT, sets, t->position, t->scope,
+                               &seq->items[1], name);
+            }
+            return s != SCHEME_OK
+                       ? s
+                       : parse_toplevel_forms(c, forms, t->scope,
+                                              &seq->items[0], position);
+        }
+        if (scheme_is_false(scheme_vector_ref(record, LIB_LOADED)))
+            return syntax_error(c, "library imports itself", name,
+                                position);
+        s = apply_import(c, t, set, record, position);
+        if (s != SCHEME_OK)
+            return s;
+    }
+    *t->dest = unspecified_node(c, t->position);
+    return *t->dest != NULL ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
+/* (define-library name declaration ...) */
+static scheme_status parse_define_library(compiler *c, const parse_task *t)
+{
+    size_t length;
+    if (!list_length(t->form, &length) || length < 2)
+        return syntax_error(c, "bad library definition", t->form,
+                            t->position);
+    scheme_value name, env, record;
+    scheme_status s = library_name(c, second(t->form), t->position, &name);
+    if (s != SCHEME_OK)
+        return s;
+    if (!scheme_make_environment(c->gc, &env))
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    scheme__environment_of(env)->system = c->system;
+    s = keep(c, env);
+    if (s == SCHEME_OK)
+        s = register_library(c, name, env, &record);
+    if (s != SCHEME_OK)
+        return s;
+    lambda *l = new_lambda(c, t->scope, scheme_false());
+    node *fn = new_node(c, NODE_LAMBDA, t->position, 0);
+    node *call = new_node(c, NODE_CALL, t->position, 1);
+    if (l == NULL || fn == NULL || call == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    l->env = env;
+    fn->lambda = l;
+    call->items[0] = fn;
+    *t->dest = call;
+    return push_parse(c, PARSE_LIBRARY, scheme_cdr(scheme_cdr(t->form)),
+                      t->position, l, &l->body, record);
+}
+
+static scheme_status add_exports(compiler *c, scheme_value record,
+                                 scheme_value decl,
+                                 scheme_lexer_position position)
+{
+    scheme_value exports = scheme_vector_ref(record, LIB_EXPORTS);
+    for (scheme_value l = scheme_cdr(decl); scheme_is_pair(l);
+         l = scheme_cdr(l)) {
+        scheme_value spec = scheme_car(l), entry;
+        size_t n;
+        scheme_status s = SCHEME_OK;
+        if (scheme__is_identifier(spec)) {
+            entry = scheme__identifier_symbol(spec);
+        } else if (list_length(spec, &n) && n == 3
+                   && has_name(scheme_car(spec), "rename")
+                   && scheme__is_identifier(second(spec))
+                   && scheme__is_identifier(second(scheme_cdr(spec)))) {
+            s = kcons(c,
+                      scheme__identifier_symbol(second(scheme_cdr(spec))),
+                      scheme__identifier_symbol(second(spec)), &entry);
+        } else {
+            return syntax_error(c, "bad export", spec, position);
+        }
+        if (s == SCHEME_OK)
+            s = kcons(c, entry, exports, &exports);
+        if (s != SCHEME_OK)
+            return s;
+    }
+    scheme_vector_set(record, LIB_EXPORTS, exports);
+    return SCHEME_OK;
+}
+
+/* Checks that the library defines what it exports, and marks it loaded. */
+static scheme_status finish_library(compiler *c, const parse_task *t)
+{
+    scheme_value record = t->name;
+    scheme_value env = scheme_vector_ref(record, LIB_ENV);
+    for (scheme_value l = scheme_vector_ref(record, LIB_EXPORTS);
+         scheme_is_pair(l); l = scheme_cdr(l)) {
+        scheme_value e = scheme_car(l), cell;
+        scheme_value internal = scheme_is_pair(e) ? scheme_cdr(e) : e;
+        if (!scheme__environment_find(env, internal, &cell)
+            && keyword_index(c, internal) < 0)
+            return syntax_error(c, "exported identifier is not defined",
+                                internal, t->position);
+    }
+    scheme_vector_set(record, LIB_LOADED, scheme_true());
+    *t->dest = unspecified_node(c, t->position);
+    return *t->dest != NULL ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
+/*
+ * The declarations of a library still to process, in t->form, one at a
+ * time: what one declaration brings in must be there for the next.
+ */
+static scheme_status parse_library(compiler *c, const parse_task *t)
+{
+    scheme_value decls = t->form;
+    if (!scheme_is_pair(decls)) {
+        if (!scheme_is_empty_list(decls))
+            return syntax_error(c, "bad library definition", decls,
+                                t->position);
+        return finish_library(c, t);
+    }
+    scheme_value decl = scheme_car(decls), rest = scheme_cdr(decls);
+    scheme_lexer_position position = car_position(c, decls, t->position);
+    size_t n;
+    if (!list_length(decl, &n) || n == 0
+        || !scheme__is_identifier(scheme_car(decl)))
+        return syntax_error(c, "bad library declaration", decl, position);
+    scheme_value head = scheme_car(decl), more, *items = NULL;
+    scheme_status s = SCHEME_OK;
+
+    /* Declarations that stand for others. */
+    if (has_name(head, "export")) {
+        s = add_exports(c, t->name, decl, position);
+        return s != SCHEME_OK ? s
+                              : push_parse(c, PARSE_LIBRARY, rest,
+                                           t->position, t->scope, t->dest,
+                                           t->name);
+    }
+    if (has_name(head, "include-library-declarations"))
+        s = read_files(c, decl, scheme_cdr(decl), false, position, &more);
+    else if (has_name(head, "cond-expand"))
+        s = choose_clause(c, decl, position, &more);
+    else
+        more = scheme_false();
+    if (s != SCHEME_OK || !scheme_is_false(more)) {
+        if (s == SCHEME_OK)
+            s = list_items(more, &items, &n);
+        if (s == SCHEME_OK)
+            s = klist_tail(c, &more, n, items, rest);
+        free(items);
+        return s != SCHEME_OK ? s
+                              : push_parse(c, PARSE_LIBRARY, more,
+                                           t->position, t->scope, t->dest,
+                                           t->name);
+    }
+
+    /* Declarations with code, which runs before that of the rest. */
+    node *seq = new_node(c, NODE_SEQUENCE, position, 2);
+    if (seq == NULL)
+        return SCHEME_ERROR_OUT_OF_MEMORY;
+    *t->dest = seq;
+    s = push_parse(c, PARSE_LIBRARY, rest, t->position, t->scope,
+                   &seq->items[1], t->name);
+    if (s != SCHEME_OK)
+        return s;
+    if (has_name(head, "import"))
+        return push_parse(c, PARSE_IMPORT, scheme_cdr(decl), position,
+                          t->scope, &seq->items[0], scheme_false());
+    if (has_name(head, "begin"))
+        more = scheme_cdr(decl);
+    else if (has_name(head, "include") || has_name(head, "include-ci"))
+        s = read_files(c, decl, scheme_cdr(decl),
+                       has_name(head, "include-ci"), position, &more);
+    else
+        return syntax_error(c, "bad library declaration", decl, position);
+    return s != SCHEME_OK ? s
+                          : parse_toplevel_forms(c, more, t->scope,
+                                                 &seq->items[0], position);
+}
+
 /* Rewrites a derived form into simpler ones. */
 static scheme_status rewrite(compiler *c, const parse_task *t, int keyword,
                              scheme_value *out)
@@ -1407,6 +2375,11 @@ static scheme_status rewrite(compiler *c, const parse_task *t, int keyword,
         return rewrite_do(c, t, out);
     case KEY_QUASIQUOTE:
         return rewrite_quasiquote(c, t, out);
+    case KEY_INCLUDE:
+    case KEY_INCLUDE_CI:
+        return rewrite_include(c, t, keyword == KEY_INCLUDE_CI, out);
+    case KEY_COND_EXPAND:
+        return rewrite_cond_expand(c, t, out);
     default:
         return rewrite_logic(c, t, keyword, out);
     }
@@ -1463,7 +2436,7 @@ static scheme_status make_macro(compiler *c, lambda *use, lambda *scope,
     scheme__expander e = { c->gc, &c->keep, is_same_binding, &u, NULL,
                            scheme_false() };
     scheme_status s = scheme__make_syntax_rules(
-        &e, spec, scheme__identifier_symbol(name), c->env,
+        &e, spec, scheme__identifier_symbol(name), use->env,
         scope != NULL ? c->token : scheme_false(), scope, out);
     if (s == SCHEME_ERROR_SYNTAX)
         return syntax_error(c, e.message, e.culprit, position);
@@ -1493,7 +2466,7 @@ static scheme_status parse_global_syntax(compiler *c, const parse_task *t)
                                  t->position, &macro);
     if (s != SCHEME_OK)
         return s;
-    if (!scheme__environment_cell(c->gc, c->env, symbol, &cell))
+    if (!scheme__environment_own_cell(c->gc, t->scope->env, symbol, &cell))
         return SCHEME_ERROR_OUT_OF_MEMORY;
     scheme__cell_of(cell)->value = macro;
     node *n = new_node(c, NODE_CONST, t->position, 0);
@@ -1683,6 +2656,13 @@ static scheme_status parse_expression(compiler *c, const parse_task *task)
                                    "definition", form, t->position);
         case KEY_SYNTAX_ERROR:
             return user_syntax_error(c, t);
+        case KEY_IMPORT:
+        case KEY_DEFINE_LIBRARY:
+            return syntax_error(c, keyword == KEY_IMPORT
+                                       ? "import outside of the top level"
+                                       : "define-library outside of the top "
+                                         "level",
+                                form, t->position);
         case -1: {
             if (!proper)
                 return syntax_error(c, "bad combination", form,
@@ -1710,14 +2690,33 @@ static scheme_status parse_toplevel(compiler *c, const parse_task *task)
     parse_task copy = *task;
     for (;;) {
         scheme_value macro = scheme_false();
-        switch (head_of(c, copy.scope, copy.form, &macro)) {
-        case HEAD_MACRO: {
-            scheme_status s = expand(c, copy.scope, macro, copy.form,
-                                     copy.position, &copy.form);
+        int keyword = head_of(c, copy.scope, copy.form, &macro);
+        scheme_status s;
+        switch (keyword) {
+        case HEAD_MACRO:
+            s = expand(c, copy.scope, macro, copy.form, copy.position,
+                       &copy.form);
             if (s != SCHEME_OK)
                 return s;
             continue;
+        case KEY_INCLUDE:
+        case KEY_INCLUDE_CI:
+        case KEY_COND_EXPAND:
+            s = rewrite(c, &copy, keyword, &copy.form);
+            if (s != SCHEME_OK)
+                return s;
+            continue;
+        case KEY_IMPORT: {
+            size_t length;
+            if (!list_length(copy.form, &length) || length < 2)
+                return syntax_error(c, "bad import", copy.form,
+                                    copy.position);
+            return push_parse(c, PARSE_IMPORT, scheme_cdr(copy.form),
+                              copy.position, copy.scope, copy.dest,
+                              scheme_false());
         }
+        case KEY_DEFINE_LIBRARY:
+            return parse_define_library(c, &copy);
         case KEY_DEFINE:
             return parse_global_definition(c, &copy);
         case KEY_DEFINE_SYNTAX:
@@ -1822,9 +2821,19 @@ static scheme_status flatten_body(compiler *c, const parse_task *t,
             car_position(c, list, t->position);
         list = scheme_cdr(list);
         int keyword = -1;
-        while (s == SCHEME_OK
-               && (keyword = head_of(c, l, form, &macro)) == HEAD_MACRO)
-            s = expand(c, l, macro, form, position, &form);
+        while (s == SCHEME_OK) {
+            keyword = head_of(c, l, form, &macro);
+            if (keyword == HEAD_MACRO) {
+                s = expand(c, l, macro, form, position, &form);
+            } else if (keyword == KEY_INCLUDE || keyword == KEY_INCLUDE_CI
+                       || keyword == KEY_COND_EXPAND) {
+                parse_task part = { PARSE_BODY, form, position, l, NULL,
+                                    scheme_false() };
+                s = rewrite(c, &part, keyword, &form);
+            } else {
+                break;
+            }
+        }
         if (s != SCHEME_OK)
             break;
         if (keyword == KEY_BEGIN) {
@@ -1940,6 +2949,12 @@ static scheme_status parse(compiler *c, scheme_value form,
             break;
         case PARSE_BODY:
             s = parse_body(c, &t);
+            break;
+        case PARSE_IMPORT:
+            s = parse_import(c, &t);
+            break;
+        case PARSE_LIBRARY:
+            s = parse_library(c, &t);
             break;
         }
     }
@@ -2407,6 +3422,12 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env,
     if (s == SCHEME_OK)
         s = kcons(&c, scheme_false(), scheme_false(), &c.token);
 
+    /* A failed compilation leaves the libraries as they were. */
+    scheme_value libraries = scheme__unassigned(), registry_cell;
+    if (scheme__environment_find(c.system, c.symbols[SYM_LIBRARIES],
+                                 &registry_cell))
+        libraries = scheme__cell_of(registry_cell)->value;
+
     lambda *top = NULL;
     if (s == SCHEME_OK) {
         top = new_lambda(&c, NULL, scheme_false());
@@ -2421,6 +3442,10 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env,
     }
     if (s == SCHEME_OK)
         s = generate(&c, top, out);
+    if (s != SCHEME_OK && scheme__environment_find(
+                              c.system, c.symbols[SYM_LIBRARIES],
+                              &registry_cell))
+        scheme__cell_of(registry_cell)->value = libraries;
 
     while (c.builder_count > 0)
         drop_builder(&c);
@@ -2435,6 +3460,12 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env,
         arena_chunk *next = c.arena->next;
         free(c.arena);
         c.arena = next;
+    }
+    while (c.files != NULL) {
+        source_file *next = c.files->next;
+        scheme_source_map_free(c.files->map);
+        free(c.files);
+        c.files = next;
     }
     free(c.parse_tasks);
     free(c.gen_tasks);

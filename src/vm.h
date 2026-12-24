@@ -50,6 +50,16 @@ scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
 scheme_status scheme_vm_apply(scheme_vm *vm, scheme_value procedure,
                               scheme_value args, scheme_value *result);
 
+/**
+ * Sets what command-line returns: the program's name and arguments, as
+ * main() receives them.
+ */
+scheme_status scheme_vm_set_command_line(scheme_vm *vm, int argc,
+                                         char *const argv[]);
+
+/** The status the program asked for when an evaluation gave SCHEME_EXIT. */
+int scheme_vm_exit_code(const scheme_vm *vm);
+
 /** The object raised by the last evaluation that was not handled. */
 scheme_value scheme_vm_raised(const scheme_vm *vm);
 

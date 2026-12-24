@@ -1,4 +1,4 @@
-/* REPL: reads, evaluates and prints. */
+/* The interpreter: runs a program file, or reads, evaluates and prints. */
 
 #include "error_object.h"
 #include "lineedit.h"
@@ -142,12 +142,28 @@ static scheme_status print_result(scheme_gc *gc, scheme_value port,
     return s;
 }
 
-/* Reads and evaluates one form; false at the end of input. */
-static bool step(scheme_gc *gc, scheme_vm *vm, scheme_value in,
-                 scheme_value out, scheme_value err, scheme_status *status)
+/* How forms come in: typed at the console, or from a program file. */
+typedef struct {
+    scheme_gc *gc;
+    scheme_vm *vm;
+    scheme_value in;
+    scheme_value out;
+    scheme_value err;
+    const char *file;           /* NULL for the console */
+} session;
+
+/*
+ * Reads and evaluates one form, printing its result at the console;
+ * false at the end of input. *failed tells if the form went wrong.
+ */
+static bool step(const session *ss, scheme_status *status, bool *failed)
 {
+    scheme_gc *gc = ss->gc;
+    scheme_value err = ss->err;
     scheme_source_map *map = scheme_source_map_new();
-    if (map == NULL) {
+    if (map == NULL || (ss->file != NULL
+                        && !scheme_source_map_set_name(map, ss->file))) {
+        scheme_source_map_free(map);
         *status = SCHEME_ERROR_OUT_OF_MEMORY;
         return true;
     }
@@ -155,32 +171,34 @@ static bool step(scheme_gc *gc, scheme_vm *vm, scheme_value in,
     scheme_read_error read_error;
     scheme_syntax_error syntax_error;
     bool more = true;
+    *failed = false;
     SCHEME_GC_PROTECT(gc, form);
-    scheme_status s = scheme_read(gc, in, map, &form, &read_error);
+    scheme_status s = scheme_read(gc, ss->in, map, &form, &read_error);
     if (s == SCHEME_ERROR_READ) {
+        *failed = true;
         s = print_position(gc, err, read_error.position);
         if (s == SCHEME_OK)
             s = print_text(gc, err,
                            scheme_read_error_message(&read_error));
         if (s == SCHEME_OK)
             s = scheme_newline(gc, err);
-        skip_line(gc, in);
+        if (ss->file == NULL)
+            skip_line(gc, ss->in);
     } else if (s == SCHEME_OK && scheme_is_eof(form)) {
         more = false;
     } else if (s == SCHEME_OK) {
-        s = scheme_vm_eval(vm, form, map, &result, &syntax_error);
-        if (s == SCHEME_OK)
-            s = print_result(gc, out, result);
+        s = scheme_vm_eval(ss->vm, form, map, &result, &syntax_error);
+        *failed = s == SCHEME_ERROR_SYNTAX || s == SCHEME_ERROR_UNCAUGHT;
+        if (s == SCHEME_OK && ss->file == NULL)
+            s = print_result(gc, ss->out, result);
         else if (s == SCHEME_ERROR_SYNTAX
                  && (s = print_syntax_error(gc, err, &syntax_error))
                         == SCHEME_OK)
             s = scheme_newline(gc, err);
         else if (s == SCHEME_ERROR_UNCAUGHT
-                 && (s = print_raised(gc, err, scheme_vm_raised(vm)))
+                 && (s = print_raised(gc, err, scheme_vm_raised(ss->vm)))
                         == SCHEME_OK)
             s = scheme_newline(gc, err);
-        if (s == SCHEME_OK && !scheme_is_eq(err, out))
-            s = scheme_flush_output_port(gc, out);
     }
     SCHEME_GC_UNPROTECT(gc, form);
     scheme_source_map_free(map);
@@ -188,11 +206,15 @@ static bool step(scheme_gc *gc, scheme_vm *vm, scheme_value in,
     return more;
 }
 
+/* The current ports: input from the console or standard input. */
 static scheme_status make_ports(scheme_gc *gc, console *con,
                                 scheme_value ports[3])
 {
-    scheme_status s = scheme_make_port(gc, &CONSOLE_OPS, con,
-                                       SCHEME_PORT_INPUT, &ports[0]);
+    scheme_status s =
+        con != NULL ? scheme_make_port(gc, &CONSOLE_OPS, con,
+                                       SCHEME_PORT_INPUT, &ports[0])
+                    : scheme_make_file_port(gc, stdin, SCHEME_PORT_INPUT,
+                                            false, &ports[0]);
     if (s == SCHEME_OK)
         s = scheme_make_file_port(gc, stdout, SCHEME_PORT_OUTPUT, false,
                                   &ports[1]);
@@ -202,49 +224,82 @@ static scheme_status make_ports(scheme_gc *gc, console *con,
     return s;
 }
 
-static int repl(scheme_gc *gc, console *con)
+/*
+ * Runs the program in file, or the REPL at the console if it is NULL. The
+ * command line starts with the program's name. The console must outlive
+ * the collector, which closes the ports.
+ */
+static int run(scheme_gc *gc, console *con, const char *file, int argc,
+               char **argv)
 {
-    scheme_value ports[3] = { scheme_false(), scheme_false(),
-                              scheme_false() };
+    scheme_value ports[4] = { scheme_false(), scheme_false(),
+                              scheme_false(), scheme_false() };
     SCHEME_GC_PROTECT_ARRAY(gc, ports);
     scheme_vm *vm = NULL;
-    scheme_status s = make_ports(gc, con, ports);
+    scheme_status s = make_ports(gc, file == NULL ? con : NULL, ports);
     if (s == SCHEME_OK)
         s = scheme_vm_new(gc, ports[0], ports[1], ports[2], &vm);
+    if (s == SCHEME_OK)
+        s = scheme_vm_set_command_line(vm, argc, argv);
     if (s != SCHEME_OK) {
         fputs("cannot start the interpreter\n", stderr);
+        scheme_vm_free(vm);
         SCHEME_GC_UNPROTECT(gc, ports);
         return EXIT_FAILURE;
     }
+    if (file != NULL
+        && scheme_open_file(gc, file, SCHEME_PORT_INPUT, &ports[3])
+               != SCHEME_OK) {
+        fprintf(stderr, "cannot open file \"%s\"\n", file);
+        scheme_vm_free(vm);
+        SCHEME_GC_UNPROTECT(gc, ports);
+        return EXIT_FAILURE;
+    }
+    session ss = { gc, vm, file != NULL ? ports[3] : ports[0], ports[1],
+                   ports[2], file };
 
     int result = EXIT_SUCCESS;
-    while (s == SCHEME_OK) {
+    for (;;) {
         con->continued = false;
-        bool more = step(gc, vm, ports[0], ports[1], ports[2], &s);
+        bool failed;
+        bool more = step(&ss, &s, &failed);
+        scheme_status flushed = scheme_flush_output_port(gc, ports[1]);
+        if (flushed == SCHEME_OK)
+            flushed = scheme_flush_output_port(gc, ports[2]);
+        if (s == SCHEME_EXIT) {
+            result = scheme_vm_exit_code(vm);
+            break;
+        }
         if (s == SCHEME_OK)
-            s = scheme_flush_output_port(gc, ports[1]);
-        if (s == SCHEME_OK)
-            s = scheme_flush_output_port(gc, ports[2]);
+            s = flushed;
         if (s == SCHEME_ERROR_OUT_OF_MEMORY) {
             /* What remains of the heap may suffice for the next form. */
             fputs("out of memory\n", stderr);
+            failed = true;
             s = SCHEME_OK;
+        }
+        if (s != SCHEME_OK) {
+            fputs("cannot continue: input/output failed\n", stderr);
+            result = EXIT_FAILURE;
+            break;
+        }
+        /* A program stops at its first error. */
+        if (failed && file != NULL) {
+            result = EXIT_FAILURE;
+            break;
         }
         if (!more)
             break;
     }
-    if (s != SCHEME_OK) {
-        fputs("cannot continue: input/output failed\n", stderr);
-        result = EXIT_FAILURE;
-    } else if (scheme_newline(gc, ports[1]) == SCHEME_OK) {
+    if (file == NULL && s == SCHEME_OK
+        && scheme_newline(gc, ports[1]) == SCHEME_OK)
         scheme_flush_output_port(gc, ports[1]);
-    }
     scheme_vm_free(vm);
     SCHEME_GC_UNPROTECT(gc, ports);
     return result;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setlocale(LC_CTYPE, "");
 
@@ -253,8 +308,10 @@ int main(void)
         fputs("out of memory\n", stderr);
         return EXIT_FAILURE;
     }
+    /* scheme file arg ... runs a program; scheme alone starts the REPL. */
     console con = { NULL, 0, 0, false };
-    int result = repl(gc, &con);
+    int result = argc > 1 ? run(gc, &con, argv[1], argc - 1, argv + 1)
+                          : run(gc, &con, NULL, argc > 0 ? 1 : 0, argv);
     scheme_gc_free(gc);
     return result;
 }

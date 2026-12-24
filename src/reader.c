@@ -12,6 +12,7 @@
 
 struct scheme_source_map {
     idmap *positions;
+    char *name;
 };
 
 /*
@@ -52,7 +53,24 @@ scheme_source_map *scheme_source_map_new(void)
         free(map);
         return NULL;
     }
+    map->name = NULL;
     return map;
+}
+
+bool scheme_source_map_set_name(scheme_source_map *map, const char *name)
+{
+    char *copy = malloc(strlen(name) + 1);
+    if (copy == NULL)
+        return false;
+    strcpy(copy, name);
+    free(map->name);
+    map->name = copy;
+    return true;
+}
+
+const char *scheme_source_map_name(const scheme_source_map *map)
+{
+    return map->name;
 }
 
 void scheme_source_map_free(scheme_source_map *map)
@@ -60,6 +78,7 @@ void scheme_source_map_free(scheme_source_map *map)
     if (map == NULL)
         return;
     idmap_free(map->positions);
+    free(map->name);
     free(map);
 }
 

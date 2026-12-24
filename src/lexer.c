@@ -1234,9 +1234,14 @@ const uint8_t *scheme_lexer_pending_input(const scheme_lexer *lx,
     return lx->input + lx->cur.pos;
 }
 
+void scheme_lexer_set_fold_case(scheme_lexer *lx, bool fold_case)
+{
+    lx->fold_case = fold_case;
+}
+
 bool scheme_lexer_is_identifier_utf8(const uint8_t *s, size_t len)
 {
-    return is_identifier(s, len);
+    return is_identifier(s, len) && !is_number(s, len);
 }
 
 const char *scheme_lexer_error_message(scheme_lexer_error error)

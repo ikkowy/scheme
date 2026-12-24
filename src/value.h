@@ -39,7 +39,9 @@ typedef enum {
     /* A form does not follow the syntax of expressions and definitions. */
     SCHEME_ERROR_SYNTAX,
     /* An object was raised and no exception handler took it. */
-    SCHEME_ERROR_UNCAUGHT
+    SCHEME_ERROR_UNCAUGHT,
+    /* The program asked to end, with exit or emergency-exit. */
+    SCHEME_EXIT
 } scheme_status;
 
 typedef struct scheme_gc scheme_gc;

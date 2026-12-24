@@ -71,6 +71,8 @@ static const char *status_name(scheme_status s)
         return "syntax";
     case SCHEME_ERROR_UNCAUGHT:
         return "uncaught";
+    case SCHEME_EXIT:
+        return "exit";
     }
     return "?";
 }
@@ -567,6 +569,8 @@ static void test_roots_and_powers(void)
     CHECK_UNARY(scheme_sqrt, "-4/9", "0+2/3i");
     CHECK_UNARY(scheme_sqrt, "-2", "0.0+1.4142135623730951i");
     CHECK_UNARY(scheme_sqrt, "-4.0", "0.0+2.0i");
+    CHECK_UNARY(scheme_sqrt, "-1.0-0.0i", "0.0+1.0i");
+    CHECK_UNARY(scheme_sqrt, "-4.0+0.0i", "0.0+2.0i");
     CHECK_UNARY(scheme_sqrt, "-0.0", "-0.0");
     CHECK_UNARY(scheme_sqrt, "+inf.0", "+inf.0");
     CHECK_UNARY(scheme_sqrt, "-inf.0", "0.0+inf.0i");
@@ -598,7 +602,9 @@ static void test_roots_and_powers(void)
     CHECK_BINARY(scheme_expt, "2/3", "3", "8/27");
     CHECK_BINARY(scheme_expt, "-2/3", "-3", "-27/8");
     CHECK_BINARY(scheme_expt, "0", "0", "1");
-    CHECK_BINARY(scheme_expt, "0.0", "0", "1");
+    CHECK_BINARY(scheme_expt, "0.0", "0", "1.0");
+    CHECK_BINARY(scheme_expt, "2.5", "0", "1.0");
+    CHECK_BINARY(scheme_expt, "1.5+2.0i", "0", "1.0");
     CHECK_BINARY(scheme_expt, "0", "5", "0");
     CHECK_BINARY(scheme_expt, "0", "1/2", "0");
     CHECK_BINARY(scheme_expt, "0", "2.5", "0.0");

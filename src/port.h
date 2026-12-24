@@ -253,6 +253,9 @@ scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
 
 void scheme__port_end_read(scheme_value port);
 
+/** Makes the reader fold case on an input port, as #!fold-case does. */
+scheme_status scheme__port_fold_case(scheme_value port);
+
 /** Closes the port without flushing; for the collector. */
 void scheme__port_finalize(scheme__port *port);
 

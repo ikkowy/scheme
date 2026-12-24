@@ -1469,7 +1469,11 @@ static scheme_status sqrt_impl(scheme_gc *gc, scheme_value z,
         double complex c;
         if (!to_complex(z, &c))
             return SCHEME_ERROR_OUT_OF_MEMORY;
-        return make_inexact_complex(gc, csqrt(c), out);
+        c = csqrt(c);
+        /* On the branch cut, the root with the nonnegative imaginary part. */
+        if (creal(c) == 0.0)
+            c = CMPLX(0.0, fabs(cimag(c)));
+        return make_inexact_complex(gc, c, out);
     }
 
     scheme_value root = fixnum(0);
@@ -1609,6 +1613,8 @@ static scheme_status expt_impl(scheme_gc *gc, scheme_value a,
     if (!scheme_is_number(a) || !scheme_is_number(b))
         return SCHEME_ERROR_WRONG_TYPE;
     if (is_exact_zero(b)) {
+        if (!scheme_is_exact(a))
+            return make_flonum(gc, 1.0, out);
         *out = fixnum(1);
         return SCHEME_OK;
     }

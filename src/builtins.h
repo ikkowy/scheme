@@ -30,6 +30,8 @@ extern const scheme__builtin scheme__control_builtins[];
 extern const size_t scheme__control_builtin_count;
 extern const scheme__builtin scheme__record_builtins[];
 extern const size_t scheme__record_builtin_count;
+extern const scheme__builtin scheme__system_builtins[];
+extern const size_t scheme__system_builtin_count;
 
 /* Scheme source of the standard procedures that call procedures. */
 extern const unsigned char scheme__prelude[];
@@ -42,6 +44,7 @@ typedef enum {
     SCHEME__VM_INPUT,
     SCHEME__VM_OUTPUT,
     SCHEME__VM_ERROR,
+    SCHEME__VM_COMMAND_LINE,    /* a list of strings */
     SCHEME__VM_REGISTER_COUNT
 } scheme__vm_register;
 
@@ -81,6 +84,9 @@ scheme_status scheme__vm_raise(scheme_vm *vm, scheme_value obj);
 
 /** Ends the evaluation because no handler took obj. */
 void scheme__vm_stop(scheme_vm *vm, scheme_value obj);
+
+/** Ends the evaluation because the program exits with obj. */
+void scheme__vm_exit(scheme_vm *vm, scheme_value obj);
 
 /** Where the running primitive was called from; line 0 if unknown. */
 scheme_lexer_position scheme__vm_position(const scheme_vm *vm);

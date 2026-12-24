@@ -14,6 +14,7 @@
 typedef struct {
     scheme__object header;
     idmap *cells;               /* symbol to cell */
+    idmap *imported;            /* symbol to the cell it was imported as */
     /* Where the standard procedures live unchanged; #f for this one. */
     scheme_value system;
 } scheme__environment;
@@ -57,6 +58,24 @@ static inline scheme__environment *scheme__environment_of(scheme_value v)
 /** The cell of a variable if there is one, bound or not. */
 bool scheme__environment_find(scheme_value env, scheme_value symbol,
                               scheme_value *out);
+
+/**
+ * Makes a variable refer to the cell of another environment's variable.
+ *
+ * @return false if memory is exhausted.
+ */
+bool scheme__environment_link(scheme_gc *gc, scheme_value env,
+                              scheme_value symbol, scheme_value cell);
+
+/** Whether a variable still refers to the cell it was imported as. */
+bool scheme__environment_is_imported(scheme_value env, scheme_value symbol);
+
+/**
+ * Like scheme__environment_cell(), but a variable that was imported gets a
+ * cell of its own, so that defining it leaves the imported one alone.
+ */
+bool scheme__environment_own_cell(scheme_gc *gc, scheme_value env,
+                                  scheme_value symbol, scheme_value *out);
 
 /** @return false if memory is exhausted. */
 bool scheme_environment_define(scheme_gc *gc, scheme_value env,

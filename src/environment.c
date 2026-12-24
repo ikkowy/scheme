@@ -19,8 +19,40 @@ bool scheme_make_environment(scheme_gc *gc, scheme_value *out)
     }
     scheme__gc_account(gc, idmap_memory_size(cells));
     env->cells = cells;
+    env->imported = NULL;
     env->system = scheme_false();
     *out = scheme__value_of(&env->header);
+    return true;
+}
+
+/* Puts a value in a map of an environment, accounting for its growth. */
+static bool put(scheme_gc *gc, idmap *map, scheme_value key,
+                scheme_value value)
+{
+    size_t before = idmap_memory_size(map);
+    if (!idmap_put(map, key, value))
+        return false;
+    scheme__gc_account(gc, idmap_memory_size(map) - before);
+    return true;
+}
+
+static bool new_cell(scheme_gc *gc, scheme_value env, scheme_value symbol,
+                     scheme_value *out)
+{
+    SCHEME_GC_PROTECT(gc, env);
+    SCHEME_GC_PROTECT(gc, symbol);
+    scheme__cell *cell = (scheme__cell *)scheme_gc_allocate(
+        gc, SCHEME_TYPE_CELL, sizeof(*cell));
+    SCHEME_GC_UNPROTECT(gc, symbol);
+    SCHEME_GC_UNPROTECT(gc, env);
+    if (cell == NULL)
+        return false;
+    cell->name = symbol;
+    cell->value = scheme__unassigned();
+    scheme_value v = scheme__value_of(&cell->header);
+    if (!put(gc, environment_of(env)->cells, symbol, v))
+        return false;
+    *out = v;
     return true;
 }
 
@@ -32,26 +64,37 @@ bool scheme__environment_cell(scheme_gc *gc, scheme_value env,
         *out = found;
         return true;
     }
+    return new_cell(gc, env, symbol, out);
+}
 
-    SCHEME_GC_PROTECT(gc, env);
-    SCHEME_GC_PROTECT(gc, symbol);
-    scheme__cell *cell = (scheme__cell *)scheme_gc_allocate(
-        gc, SCHEME_TYPE_CELL, sizeof(*cell));
-    SCHEME_GC_UNPROTECT(gc, symbol);
-    SCHEME_GC_UNPROTECT(gc, env);
-    if (cell == NULL)
-        return false;
-    cell->name = symbol;
-    cell->value = scheme__unassigned();
+bool scheme__environment_link(scheme_gc *gc, scheme_value env,
+                              scheme_value symbol, scheme_value cell)
+{
+    scheme__environment *e = environment_of(env);
+    if (e->imported == NULL) {
+        e->imported = idmap_new();
+        if (e->imported == NULL)
+            return false;
+        scheme__gc_account(gc, idmap_memory_size(e->imported));
+    }
+    return put(gc, e->cells, symbol, cell)
+           && put(gc, e->imported, symbol, cell);
+}
 
-    idmap *cells = environment_of(env)->cells;
-    size_t before = idmap_memory_size(cells);
-    scheme_value v = scheme__value_of(&cell->header);
-    if (!idmap_put(cells, symbol, v))
-        return false;
-    scheme__gc_account(gc, idmap_memory_size(cells) - before);
-    *out = v;
-    return true;
+bool scheme__environment_is_imported(scheme_value env, scheme_value symbol)
+{
+    const scheme__environment *e = environment_of(env);
+    uintptr_t cell, imported;
+    return e->imported != NULL && idmap_get(e->imported, symbol, &imported)
+           && idmap_get(e->cells, symbol, &cell) && cell == imported;
+}
+
+bool scheme__environment_own_cell(scheme_gc *gc, scheme_value env,
+                                  scheme_value symbol, scheme_value *out)
+{
+    if (scheme__environment_is_imported(env, symbol))
+        return new_cell(gc, env, symbol, out);
+    return scheme__environment_cell(gc, env, symbol, out);
 }
 
 bool scheme__environment_find(scheme_value env, scheme_value symbol,
