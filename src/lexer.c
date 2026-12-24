@@ -1214,3 +1214,58 @@ void scheme_lexer_clear_text(scheme_lexer *lx)
 {
     chainbuf_truncate(lx->text, 0);
 }
+
+void scheme_lexer_restart(scheme_lexer *lx, scheme_lexer_position position,
+                          bool after_cr, bool at_stream_start)
+{
+    lx->input_len = 0;
+    lx->cur.pos = 0;
+    lx->cur.position = position;
+    lx->cur.after_cr = after_cr;
+    lx->at_stream_start = at_stream_start;
+    lx->finished = false;
+    chainbuf_truncate(lx->text, 0);
+}
+
+const uint8_t *scheme_lexer_pending_input(const scheme_lexer *lx,
+                                          size_t *len)
+{
+    *len = lx->input_len - lx->cur.pos;
+    return lx->input + lx->cur.pos;
+}
+
+bool scheme_lexer_is_identifier_utf8(const uint8_t *s, size_t len)
+{
+    return is_identifier(s, len);
+}
+
+const char *scheme_lexer_error_message(scheme_lexer_error error)
+{
+    switch (error) {
+    case SCHEME_LEXER_ERROR_INVALID_UTF8:
+        return "invalid UTF-8";
+    case SCHEME_LEXER_ERROR_RESERVED_CHAR:
+        return "reserved character";
+    case SCHEME_LEXER_ERROR_INVALID_TOKEN:
+        return "invalid token";
+    case SCHEME_LEXER_ERROR_INVALID_HASH_SYNTAX:
+        return "invalid # syntax";
+    case SCHEME_LEXER_ERROR_INVALID_DIRECTIVE:
+        return "invalid directive";
+    case SCHEME_LEXER_ERROR_INVALID_CHARACTER:
+        return "invalid character name";
+    case SCHEME_LEXER_ERROR_INVALID_ESCAPE:
+        return "invalid escape";
+    case SCHEME_LEXER_ERROR_INVALID_LABEL:
+        return "invalid label";
+    case SCHEME_LEXER_ERROR_UNTERMINATED_STRING:
+        return "unterminated string";
+    case SCHEME_LEXER_ERROR_UNTERMINATED_IDENTIFIER:
+        return "unterminated identifier";
+    case SCHEME_LEXER_ERROR_UNTERMINATED_COMMENT:
+        return "unterminated comment";
+    case SCHEME_LEXER_ERROR_OUT_OF_MEMORY:
+        return "out of memory";
+    }
+    return "unknown error";
+}

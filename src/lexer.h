@@ -84,6 +84,9 @@ typedef struct {
     } value;
 } scheme_token;
 
+/** A short English description of the error. */
+const char *scheme_lexer_error_message(scheme_lexer_error error);
+
 /** Creates a lexer without input. Returns NULL on allocation failure. */
 scheme_lexer *scheme_lexer_new(void);
 
@@ -124,5 +127,23 @@ void scheme_lexer_text(const scheme_lexer *lx, const scheme_token *tok,
 
 /** Discards the text of all tokens returned so far. */
 void scheme_lexer_clear_text(scheme_lexer *lx);
+
+/**
+ * Discards all input and token text and continues at the given position as
+ * if a CR had just been read when after_cr is set. A byte order mark is
+ * skipped only if at_stream_start is set. #!fold-case stays in effect.
+ */
+void scheme_lexer_restart(scheme_lexer *lx, scheme_lexer_position position,
+                          bool after_cr, bool at_stream_start);
+
+/**
+ * Returns the input that no returned token covers yet. It stays valid until
+ * the next call of scheme_lexer_feed() or scheme_lexer_restart().
+ */
+const uint8_t *scheme_lexer_pending_input(const scheme_lexer *lx,
+                                          size_t *len);
+
+/** Whether the UTF-8 text reads as an identifier without vertical lines. */
+bool scheme_lexer_is_identifier_utf8(const uint8_t *s, size_t len);
 
 #endif

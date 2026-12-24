@@ -2,6 +2,7 @@
 
 #include "bytevector.h"
 #include "number.h"
+#include "port.h"
 #include "str.h"
 #include "symbol.h"
 #include "vector.h"
@@ -56,6 +57,8 @@ static size_t object_size(const scheme__object *obj)
         return sizeof(scheme__flonum);
     case SCHEME_TYPE_COMPNUM:
         return sizeof(scheme__compnum);
+    case SCHEME_TYPE_PORT:
+        return sizeof(scheme__port) + ((const scheme__port *)obj)->cap;
     default:
         assert(!"not a heap type");
         return 0;
@@ -68,6 +71,8 @@ static void free_object(scheme__object *obj)
         free(((scheme__string *)obj)->data);
     else if (obj->type == SCHEME_TYPE_BIGNUM)
         bigint_free(((scheme__bignum *)obj)->value);
+    else if (obj->type == SCHEME_TYPE_PORT)
+        scheme__port_finalize((scheme__port *)obj);
     free(obj);
 }
 
@@ -139,6 +144,7 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj)
     case SCHEME_TYPE_BYTEVECTOR:
     case SCHEME_TYPE_BIGNUM:
     case SCHEME_TYPE_FLONUM:
+    case SCHEME_TYPE_PORT:
         break;
     default:
         assert(!"not a heap type");

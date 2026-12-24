@@ -1,153 +1,164 @@
-/* REPL that, for now, prints the tokens of each input line. */
+/* REPL that, for now, reads data and writes them back. */
 
-#include "lexer.h"
 #include "lineedit.h"
+#include "printer.h"
+#include "reader.h"
 
 #include <locale.h>
-#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-static const char *token_name(scheme_token_type type)
+/* Console input: lines from the line editor, handed out in pieces. */
+typedef struct {
+    char *line;
+    size_t len;
+    size_t pos;
+    bool continued;
+} console;
+
+static bool console_read(void *state, uint8_t *buf, size_t cap,
+                         size_t *count)
 {
-    switch (type) {
-    case SCHEME_TOKEN_LPAREN:            return "LPAREN";
-    case SCHEME_TOKEN_RPAREN:            return "RPAREN";
-    case SCHEME_TOKEN_VECTOR_START:      return "VECTOR_START";
-    case SCHEME_TOKEN_BYTEVECTOR_START:  return "BYTEVECTOR_START";
-    case SCHEME_TOKEN_QUOTE:             return "QUOTE";
-    case SCHEME_TOKEN_QUASIQUOTE:        return "QUASIQUOTE";
-    case SCHEME_TOKEN_UNQUOTE:           return "UNQUOTE";
-    case SCHEME_TOKEN_UNQUOTE_SPLICING:  return "UNQUOTE_SPLICING";
-    case SCHEME_TOKEN_DOT:               return "DOT";
-    case SCHEME_TOKEN_DATUM_COMMENT:     return "DATUM_COMMENT";
-    case SCHEME_TOKEN_LABEL_DEF:         return "LABEL_DEF";
-    case SCHEME_TOKEN_LABEL_REF:         return "LABEL_REF";
-    case SCHEME_TOKEN_BOOLEAN:           return "BOOLEAN";
-    case SCHEME_TOKEN_CHARACTER:         return "CHARACTER";
-    case SCHEME_TOKEN_NUMBER:            return "NUMBER";
-    case SCHEME_TOKEN_STRING:            return "STRING";
-    case SCHEME_TOKEN_IDENTIFIER:        return "IDENTIFIER";
-    case SCHEME_TOKEN_INCOMPLETE:        return "INCOMPLETE";
-    case SCHEME_TOKEN_EOF:               return "EOF";
-    case SCHEME_TOKEN_ERROR:             return "ERROR";
+    console *c = state;
+    if (c->line == NULL) {
+        size_t len;
+        char *line = lineedit_read(c->continued ? "... " : "> ", &len);
+        if (line == NULL) {
+            *count = 0;
+            return true;
+        }
+        if (len > 0)
+            lineedit_add_history(line);
+        /* The newline goes where the editor's terminating NUL was. */
+        line[len] = '\n';
+        c->line = line;
+        c->len = len + 1;
+        c->pos = 0;
+        c->continued = true;
     }
-    return "?";
+    size_t n = c->len - c->pos;
+    if (n > cap)
+        n = cap;
+    memcpy(buf, c->line + c->pos, n);
+    c->pos += n;
+    if (c->pos == c->len) {
+        free(c->line);
+        c->line = NULL;
+    }
+    *count = n;
+    return true;
 }
 
-static const char *error_name(scheme_lexer_error error)
+static void console_close(void *state)
 {
-    switch (error) {
-    case SCHEME_LEXER_ERROR_INVALID_UTF8:
-        return "invalid UTF-8";
-    case SCHEME_LEXER_ERROR_RESERVED_CHAR:
-        return "reserved character";
-    case SCHEME_LEXER_ERROR_INVALID_TOKEN:
-        return "invalid token";
-    case SCHEME_LEXER_ERROR_INVALID_HASH_SYNTAX:
-        return "invalid # syntax";
-    case SCHEME_LEXER_ERROR_INVALID_DIRECTIVE:
-        return "invalid directive";
-    case SCHEME_LEXER_ERROR_INVALID_CHARACTER:
-        return "invalid character name";
-    case SCHEME_LEXER_ERROR_INVALID_ESCAPE:
-        return "invalid escape";
-    case SCHEME_LEXER_ERROR_INVALID_LABEL:
-        return "invalid label";
-    case SCHEME_LEXER_ERROR_UNTERMINATED_STRING:
-        return "unterminated string";
-    case SCHEME_LEXER_ERROR_UNTERMINATED_IDENTIFIER:
-        return "unterminated identifier";
-    case SCHEME_LEXER_ERROR_UNTERMINATED_COMMENT:
-        return "unterminated comment";
-    case SCHEME_LEXER_ERROR_OUT_OF_MEMORY:
+    free(((console *)state)->line);
+}
+
+static const scheme_port_ops CONSOLE_OPS = { console_read, NULL, NULL,
+                                             console_close };
+
+static const char *status_message(scheme_status s)
+{
+    switch (s) {
+    case SCHEME_OK:
+        return "ok";
+    case SCHEME_ERROR_OUT_OF_MEMORY:
         return "out of memory";
+    case SCHEME_ERROR_WRONG_TYPE:
+        return "wrong type";
+    case SCHEME_ERROR_OUT_OF_RANGE:
+        return "out of range";
+    case SCHEME_ERROR_DIVISION_BY_ZERO:
+        return "division by zero";
+    case SCHEME_ERROR_RESTRICTION:
+        return "implementation restriction";
+    case SCHEME_ERROR_FILE:
+        return "cannot open file";
+    case SCHEME_ERROR_IO:
+        return "input/output error";
+    case SCHEME_ERROR_CLOSED_PORT:
+        return "port is closed";
+    case SCHEME_ERROR_READ:
+        return "syntax error";
     }
-    return "?";
+    return "unknown error";
 }
 
-static void print_token(const scheme_lexer *lx, const scheme_token *tok)
-{
-    printf("%zu:%zu %s", tok->start.line, tok->start.column,
-           token_name(tok->type));
-
-    switch (tok->type) {
-    case SCHEME_TOKEN_NUMBER:
-    case SCHEME_TOKEN_STRING:
-    case SCHEME_TOKEN_IDENTIFIER: {
-        char *text = malloc(tok->text_len + 1);
-        if (text == NULL)
-            break;
-        scheme_lexer_text(lx, tok, (uint8_t *)text);
-        printf(" \"%.*s\"", (int)tok->text_len, text);
-        free(text);
-        break;
-    }
-    case SCHEME_TOKEN_BOOLEAN:
-        printf(" %s", tok->value.boolean ? "#t" : "#f");
-        break;
-    case SCHEME_TOKEN_CHARACTER:
-        printf(" U+%04X", (unsigned)tok->value.character);
-        break;
-    case SCHEME_TOKEN_LABEL_DEF:
-    case SCHEME_TOKEN_LABEL_REF:
-        printf(" %zu", tok->value.label);
-        break;
-    case SCHEME_TOKEN_ERROR:
-        printf(" %s", error_name(tok->value.error));
-        break;
-    default:
-        break;
-    }
-    putchar('\n');
-}
-
-/* Prints tokens until the lexer needs more input or reaches the end. */
-static void print_tokens(scheme_lexer *lx)
+/* Drops what is left of the current input line. */
+static void skip_line(scheme_gc *gc, scheme_value in)
 {
     for (;;) {
-        scheme_token tok = scheme_lexer_next(lx);
-        if (tok.type == SCHEME_TOKEN_INCOMPLETE)
-            break;
-        print_token(lx, &tok);
-        if (tok.type == SCHEME_TOKEN_EOF)
-            break;
+        bool ready;
+        scheme_value c;
+        if (scheme_char_ready(gc, in, &ready) != SCHEME_OK || !ready
+            || scheme_read_char(gc, in, &c) != SCHEME_OK
+            || !scheme_is_char(c) || scheme_char_value(c) == '\n')
+            return;
     }
-    scheme_lexer_clear_text(lx);
+}
+
+static int repl(scheme_gc *gc, console *con)
+{
+    scheme_value in, out;
+    if (scheme_make_port(gc, &CONSOLE_OPS, con, SCHEME_PORT_INPUT, &in)
+        != SCHEME_OK) {
+        fputs("out of memory\n", stderr);
+        return EXIT_FAILURE;
+    }
+    SCHEME_GC_PROTECT(gc, in);
+    if (scheme_make_file_port(gc, stdout, SCHEME_PORT_OUTPUT, false, &out)
+        != SCHEME_OK) {
+        fputs("out of memory\n", stderr);
+        SCHEME_GC_UNPROTECT(gc, in);
+        return EXIT_FAILURE;
+    }
+    SCHEME_GC_PROTECT(gc, out);
+
+    int result = EXIT_SUCCESS;
+    for (;;) {
+        con->continued = false;
+        scheme_value datum;
+        scheme_read_error error;
+        scheme_status s = scheme_read(gc, in, NULL, &datum, &error);
+        if (s == SCHEME_ERROR_READ) {
+            fprintf(stderr, "%zu:%zu: %s\n", error.position.line,
+                    error.position.column, scheme_read_error_message(&error));
+            skip_line(gc, in);
+            continue;
+        }
+        if (s == SCHEME_OK && scheme_is_eof(datum))
+            break;
+        if (s == SCHEME_OK)
+            s = scheme_write(gc, datum, out, SCHEME_WRITE);
+        if (s == SCHEME_OK)
+            s = scheme_newline(gc, out);
+        if (s == SCHEME_OK)
+            s = scheme_flush_output_port(gc, out);
+        if (s != SCHEME_OK) {
+            fprintf(stderr, "%s\n", status_message(s));
+            result = EXIT_FAILURE;
+            break;
+        }
+    }
+    if (scheme_newline(gc, out) == SCHEME_OK)
+        scheme_flush_output_port(gc, out);
+
+    SCHEME_GC_UNPROTECT(gc, out);
+    SCHEME_GC_UNPROTECT(gc, in);
+    return result;
 }
 
 int main(void)
 {
     setlocale(LC_CTYPE, "");
 
-    scheme_lexer *lx = scheme_lexer_new();
-    if (lx == NULL) {
+    scheme_gc *gc = scheme_gc_new();
+    if (gc == NULL) {
         fputs("out of memory\n", stderr);
         return EXIT_FAILURE;
     }
-
-    for (;;) {
-        const char *prompt =
-            scheme_lexer_has_pending_input(lx) ? "... " : "> ";
-        size_t len;
-        char *line = lineedit_read(prompt, &len);
-        if (line == NULL)
-            break;
-        if (len > 0)
-            lineedit_add_history(line);
-
-        bool ok = scheme_lexer_feed(lx, (const uint8_t *)line, len)
-                  && scheme_lexer_feed(lx, (const uint8_t *)"\n", 1);
-        free(line);
-        if (!ok) {
-            fputs("out of memory\n", stderr);
-            break;
-        }
-        print_tokens(lx);
-    }
-
-    putchar('\n');
-    scheme_lexer_finish(lx);
-    print_tokens(lx);
-    scheme_lexer_free(lx);
-    return EXIT_SUCCESS;
+    console con = { NULL, 0, 0, false };
+    int result = repl(gc, &con);
+    scheme_gc_free(gc);
+    return result;
 }

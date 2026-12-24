@@ -26,7 +26,14 @@ typedef enum {
     SCHEME_ERROR_OUT_OF_RANGE,
     SCHEME_ERROR_DIVISION_BY_ZERO,
     /* The result exists but is beyond what this implementation supports. */
-    SCHEME_ERROR_RESTRICTION
+    SCHEME_ERROR_RESTRICTION,
+    /* A file could not be opened. */
+    SCHEME_ERROR_FILE,
+    /* Reading from or writing to a port failed. */
+    SCHEME_ERROR_IO,
+    SCHEME_ERROR_CLOSED_PORT,
+    /* The input does not follow the syntax of data. */
+    SCHEME_ERROR_READ
 } scheme_status;
 
 typedef struct scheme_gc scheme_gc;
@@ -75,7 +82,8 @@ typedef enum {
     SCHEME_TYPE_BIGNUM,
     SCHEME_TYPE_RATNUM,
     SCHEME_TYPE_FLONUM,
-    SCHEME_TYPE_COMPNUM
+    SCHEME_TYPE_COMPNUM,
+    SCHEME_TYPE_PORT
 } scheme_type;
 
 /* Header of every heap object. */

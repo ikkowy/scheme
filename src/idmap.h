@@ -1,0 +1,40 @@
+/*
+ * Hash map from non-zero word-sized keys, such as object addresses, to
+ * word-sized values.
+ */
+
+#ifndef IDMAP_H
+#define IDMAP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct idmap idmap;
+
+/** Returns NULL on allocation failure. */
+idmap *idmap_new(void);
+
+/** Accepts NULL. */
+void idmap_free(idmap *map);
+
+/** Looks up key; *value is unchanged if it is missing. */
+bool idmap_get(const idmap *map, uintptr_t key, uintptr_t *value);
+
+/**
+ * Sets the value of key, which must not be zero.
+ *
+ * @return false on allocation failure; the map is then unchanged.
+ */
+bool idmap_put(idmap *map, uintptr_t key, uintptr_t value);
+
+size_t idmap_count(const idmap *map);
+
+/**
+ * Iterates over the entries, starting with *index set to zero. Returns
+ * false when there are no more; the map must not change in between.
+ */
+bool idmap_next(const idmap *map, size_t *index, uintptr_t *key,
+                uintptr_t *value);
+
+#endif

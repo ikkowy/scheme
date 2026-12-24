@@ -20,9 +20,13 @@ add_library(scheme_core STATIC
     src/bytevector.c
     src/chainbuf.c
     src/gc.c
+    src/idmap.c
     src/lexer.c
     src/number.c
     src/number_text.c
+    src/port.c
+    src/printer.c
+    src/reader.c
     src/str.c
     src/symbol.c
     src/unicode_unistring.c
@@ -87,3 +91,19 @@ add_test(NAME arith COMMAND test_arith)
 add_executable(test_number_text tests/test_number_text.c)
 target_link_libraries(test_number_text PRIVATE scheme_core m)
 add_test(NAME number_text COMMAND test_number_text)
+
+add_executable(test_idmap tests/test_idmap.c)
+target_link_libraries(test_idmap PRIVATE scheme_core)
+add_test(NAME idmap COMMAND test_idmap)
+
+add_executable(test_port tests/test_port.c)
+target_link_libraries(test_port PRIVATE scheme_core)
+add_test(NAME port COMMAND test_port)
+
+add_executable(test_reader tests/test_reader.c)
+target_link_libraries(test_reader PRIVATE scheme_core)
+add_test(NAME reader COMMAND test_reader)
+
+add_executable(test_printer tests/test_printer.c)
+target_link_libraries(test_printer PRIVATE scheme_core)
+add_test(NAME printer COMMAND test_printer)

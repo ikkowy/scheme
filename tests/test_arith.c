@@ -57,6 +57,14 @@ static const char *status_name(scheme_status s)
         return "division by zero";
     case SCHEME_ERROR_RESTRICTION:
         return "restriction";
+    case SCHEME_ERROR_FILE:
+        return "file";
+    case SCHEME_ERROR_IO:
+        return "io";
+    case SCHEME_ERROR_CLOSED_PORT:
+        return "closed port";
+    case SCHEME_ERROR_READ:
+        return "read";
     }
     return "?";
 }
