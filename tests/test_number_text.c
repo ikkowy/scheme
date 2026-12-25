@@ -207,10 +207,24 @@ static void test_radix(void)
     CHECK(scheme_number_to_ascii(gc, scheme_true(), 10, &text, &len)
           == SCHEME_ERROR_WRONG_TYPE);
     CHECK(text == NULL);
-    CHECK(parse("#e1e1000001", 10, &v) == SCHEME_ERROR_RESTRICTION);
-    CHECK(parse("#e1e-1000001", 10, &v) == SCHEME_ERROR_RESTRICTION);
+    CHECK(parse("#e1e10001", 10, &v) == SCHEME_ERROR_RESTRICTION);
+    CHECK(parse("#e1e-10001", 10, &v) == SCHEME_ERROR_RESTRICTION);
+    CHECK(parse("#e1e10000", 10, &v) == SCHEME_OK);
     CHECK(parse("#e1e300", 10, &v) == SCHEME_OK);
     CHECK(scheme_is_bignum(v));
+
+    /* Text that is no number gives #f before any part is computed. */
+    CHECK(parse("#e1e9999 x", 10, &v) == SCHEME_OK);
+    CHECK(scheme_is_false(v));
+    CHECK(parse("#e1e9999+1/0i", 10, &v) == SCHEME_OK);
+    CHECK(scheme_is_false(v));
+    CHECK(parse("#e1e99999 x", 10, &v) == SCHEME_OK);
+    CHECK(scheme_is_false(v));
+    CHECK(parse("1/0", 10, &v) == SCHEME_OK);
+    CHECK(scheme_is_false(v));
+    CHECK(parse("1/00+2i", 10, &v) == SCHEME_OK);
+    CHECK(scheme_is_false(v));
+    CHECK(parse("#e1e99999+2i", 10, &v) == SCHEME_ERROR_RESTRICTION);
 }
 
 static uint64_t next_random(uint64_t *state)

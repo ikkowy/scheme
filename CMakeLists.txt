@@ -16,6 +16,14 @@ if(SCHEME_SANITIZE)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
+# Fuzz targets for libFuzzer, which needs Clang:
+#   CC=clang cmake -DSCHEME_FUZZ=ON -DSCHEME_SANITIZE=ON <source dir>
+#   ./fuzz_reader -dict=<source dir>/fuzz/scheme.dict <corpus dir>
+option(SCHEME_FUZZ "Build the fuzz targets" OFF)
+if(SCHEME_FUZZ)
+    add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
+
 set(SCHEME_BUILTINS
     src/builtins.c
     src/builtins_base.c
@@ -156,3 +164,11 @@ set_tests_properties(program PROPERTIES
 add_test(NAME program_error
     COMMAND scheme ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/error.scm)
 set_tests_properties(program_error PROPERTIES WILL_FAIL TRUE)
+
+if(SCHEME_FUZZ)
+    foreach(target lexer reader number)
+        add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
+        target_link_libraries(fuzz_${target} PRIVATE scheme_core)
+        target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
+    endforeach()
+endif()

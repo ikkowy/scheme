@@ -7,7 +7,7 @@
 #include <string.h>
 
 /* Larger exponents of exact decimals are an implementation restriction. */
-#define EXACT_EXPONENT_LIMIT 1000000L
+#define EXACT_EXPONENT_LIMIT 10000L
 
 /* Exponents are read up to this magnitude, which keeps the sums small. */
 #define EXPONENT_SATURATION 1000000000L
@@ -324,6 +324,8 @@ typedef struct {
     int radix;
     /* 'e', 'i', or 0 without a prefix. */
     char exactness;
+    /* Only the syntax is checked; numbers stand in as 0. */
+    bool dry;
 } parser;
 
 static uint8_t ascii_lower(uint8_t c)
@@ -391,6 +393,14 @@ static scheme_status make_fraction(parser *p, size_t num, size_t num_len,
                                    size_t den, size_t den_len, bool negative,
                                    scheme_value *out)
 {
+    if (p->dry) {
+        size_t k = 0;
+        while (k < den_len && chars(p, den)[k] == '0')
+            k++;
+        *out = den_len > 0 && k == den_len ? scheme_false()
+                                           : scheme_make_fixnum(0);
+        return SCHEME_OK;
+    }
     bigint *b[2];
     if (!scheme__new_bigints(b, 2))
         return SCHEME_ERROR_OUT_OF_MEMORY;
@@ -434,7 +444,7 @@ static scheme_status make_decimal(parser *p, size_t whole, size_t whole_len,
     double special = -1.0;
     if (significant == 0)
         special = 0.0;
-    else if (exact && labs(e) > EXACT_EXPONENT_LIMIT)
+    else if (exact && labs(e) > EXACT_EXPONENT_LIMIT && !p->dry)
         s = SCHEME_ERROR_RESTRICTION;
     else if (!exact && e + (long)significant > 310)
         special = HUGE_VAL;
@@ -448,6 +458,8 @@ static scheme_status make_decimal(parser *p, size_t whole, size_t whole_len,
             s = status_of(scheme_make_flonum(p->gc,
                                              negative ? -special : special,
                                              out));
+    } else if (s == SCHEME_OK && p->dry) {
+        *out = scheme_make_fixnum(0);
     } else if (s == SCHEME_OK) {
         bigint *b[3];
         bool ok = scheme__new_bigints(b, 3)
@@ -621,7 +633,7 @@ static scheme_status parse_complex(parser *p, scheme_value *out)
 static scheme_status from_utf8_impl(scheme_gc *gc, const uint8_t *s,
                                     size_t len, int radix, scheme_value *out)
 {
-    parser p = { gc, s, len, 0, radix, 0 };
+    parser p = { gc, s, len, 0, radix, 0, false };
     *out = scheme_false();
     bool have_radix = false;
     while (at(&p, p.pos, '#')) {
@@ -643,8 +655,14 @@ static scheme_status from_utf8_impl(scheme_gc *gc, const uint8_t *s,
     if (p.pos == len)
         return SCHEME_OK;
 
+    /* Checking the syntax first spares computing parts of a non-number. */
+    parser dry = p;
+    dry.dry = true;
     scheme_value z = scheme_false();
-    scheme_status st = parse_complex(&p, &z);
+    scheme_status st = parse_complex(&dry, &z);
+    if (st != SCHEME_OK || is_false(z))
+        return st;
+    st = parse_complex(&p, &z);
     if (st != SCHEME_OK || is_false(z))
         return st;
     /* A polar form computes an inexact value from exact parts. */
