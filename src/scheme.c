@@ -7,6 +7,7 @@
 #include "report.h"
 #include "str.h"
 #include "symbol.h"
+#include "unicode.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -55,6 +56,7 @@ struct scheme_call {
   char **strings; /* copies of arguments handed out */
   size_t string_count;
   size_t string_bytes; /* counted toward the heap */
+  bool out_of_memory;
   char message[200];
 };
 
@@ -63,8 +65,11 @@ static bool sink_write(void *state, const uint8_t *buf, size_t len) {
   scheme_instance *instance = s->instance;
   size_t limit = instance->config.output_limit;
   if (limit != 0 &&
-      (instance->written > limit || len > limit - instance->written))
+      (instance->written > limit || len > limit - instance->written)) {
+    scheme__budget_stop(scheme__gc_budget(instance->gc),
+                        SCHEME_ERROR_OUTPUT_LIMIT);
     return false;
+  }
   instance->written += len;
   return instance->config.write == NULL ||
          instance->config.write(instance->config.data, s->stream,
@@ -162,6 +167,8 @@ static scheme_result result_of(scheme_status s) {
     return SCHEME_RESULT_TIMEOUT;
   case SCHEME_ERROR_INTERRUPTED:
     return SCHEME_RESULT_INTERRUPTED;
+  case SCHEME_ERROR_OUTPUT_LIMIT:
+    return SCHEME_RESULT_OUTPUT_LIMIT;
   case SCHEME_EXIT:
     return SCHEME_RESULT_EXIT;
   default:
@@ -188,6 +195,8 @@ static const char *ending_text(scheme_status s) {
     return "time limit reached";
   case SCHEME_ERROR_INTERRUPTED:
     return "interrupted";
+  case SCHEME_ERROR_OUTPUT_LIMIT:
+    return "output limit reached";
   case SCHEME_EXIT:
     return "exit";
   default:
@@ -209,9 +218,13 @@ static char *collected(scheme_gc *gc, scheme_value port) {
   return text;
 }
 
+/* The values of an evaluation, rooted together. */
+enum { V_INPUT, V_RESULT, V_FORM, V_REPORT, V_COUNT };
+
 /*
- * Reads and evaluates the forms of the port in vals[0], leaving in vals[1]
- * the last result and in vals[2] the faulty form of a syntax error.
+ * Reads and evaluates the forms of the port in vals[V_INPUT], leaving in
+ * vals[V_RESULT] the last result and in vals[V_FORM] the faulty form of a
+ * syntax error.
  */
 static scheme_status eval_all(scheme_instance *instance, scheme_value *vals,
                               scheme_read_error *read_error,
@@ -223,31 +236,31 @@ static scheme_status eval_all(scheme_instance *instance, scheme_value *vals,
   scheme_status s;
   for (;;) {
     scheme_value form;
-    s = scheme_read(gc, vals[0], map, &form, read_error);
+    s = scheme_read(gc, vals[V_INPUT], map, &form, read_error);
     if (s != SCHEME_OK || scheme_is_eof(form))
       break;
     scheme_value result;
     s = scheme_vm_eval(instance->vm, form, map, &result, syntax_error);
     if (s == SCHEME_ERROR_SYNTAX)
-      vals[2] = syntax_error->form;
+      vals[V_FORM] = syntax_error->form;
     if (s != SCHEME_OK)
       break;
-    vals[1] = result;
+    vals[V_RESULT] = result;
   }
   scheme_source_map_free(map);
   return s;
 }
 
-/* Writes the report of an evaluation to the string port vals[3]. */
+/* Writes the report of an evaluation to the string port vals[V_REPORT]. */
 static scheme_status report(scheme_instance *instance, scheme_status s,
                             scheme_value *vals,
                             const scheme_read_error *read_error,
                             scheme_syntax_error *syntax_error) {
   scheme_gc *gc = instance->gc;
-  scheme_value port = vals[3];
+  scheme_value port = vals[V_REPORT];
   switch (s) {
   case SCHEME_OK:
-    return scheme__report_result(gc, port, vals[1]);
+    return scheme__report_result(gc, port, vals[V_RESULT]);
   case SCHEME_ERROR_READ: {
     scheme_status r = scheme__report_position(gc, port, read_error->position);
     return r == SCHEME_OK ? scheme__report_text(
@@ -255,7 +268,7 @@ static scheme_status report(scheme_instance *instance, scheme_status s,
                           : r;
   }
   case SCHEME_ERROR_SYNTAX:
-    syntax_error->form = vals[2];
+    syntax_error->form = vals[V_FORM];
     return scheme__report_syntax_error(gc, port, syntax_error);
   case SCHEME_ERROR_UNCAUGHT:
     return scheme__report_raised(gc, port, scheme_vm_raised(instance->vm));
@@ -264,17 +277,40 @@ static scheme_status report(scheme_instance *instance, scheme_status s,
   }
 }
 
-/*
- * The bits an exact integer may take. Arithmetic needs memory beyond its
- * operands that the heap does not count, so a number may take at most a
- * quarter of the memory limit.
- */
+/* The bits an exact integer may take, as scheme_config tells. */
 static size_t number_bits(const scheme_config *config) {
-  size_t bits = config->number_bits != 0 ? config->number_bits : SIZE_MAX;
-  size_t memory = config->memory_limit;
-  if (memory != 0 && memory <= SIZE_MAX / 2 && memory * 2 < bits)
-    bits = memory * 2;
-  return bits;
+  enum { SAFE_BITS = 65536, MIN_BITS = 4096 };
+  size_t bits = config->number_bits;
+  if (bits == 0)
+    bits = config->memory_limit != 0 || config->step_limit != 0 ||
+                   config->time_limit > 0 || config->stack_limit != 0 ||
+                   config->output_limit != 0
+               ? SAFE_BITS
+               : SIZE_MAX;
+  /* Conversions of flonums need room beyond their 1100 bits of range. */
+  return bits < MIN_BITS ? MIN_BITS : bits;
+}
+
+/*
+ * Makes the instance's ports current again, renewing those the program
+ * closed, since a program may have set others and failed before restoring.
+ */
+static void reset_ports(scheme_instance *instance) {
+  scheme_gc *gc = instance->gc;
+  for (size_t k = 0; k < 3; k++) {
+    scheme_value *port = &instance->ports[k];
+    bool open = k == 0 ? scheme_is_input_port_open(*port)
+                       : scheme_is_output_port_open(*port);
+    /* A port that cannot be renewed stays closed, which output reports. */
+    if (!open && k == 0)
+      scheme_make_port(gc, &SOURCE_OPS, instance, SCHEME_PORT_INPUT, port);
+    else if (!open)
+      scheme_make_port(gc, &SINK_OPS, &instance->sinks[k - 1],
+                       SCHEME_PORT_OUTPUT, port);
+  }
+  scheme__vm_set(instance->vm, SCHEME__VM_INPUT, instance->ports[0]);
+  scheme__vm_set(instance->vm, SCHEME__VM_OUTPUT, instance->ports[1]);
+  scheme__vm_set(instance->vm, SCHEME__VM_ERROR, instance->ports[2]);
 }
 
 scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
@@ -293,47 +329,55 @@ scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
   const scheme_config *config = &instance->config;
   scheme__budget_set_fuel(budget, config->step_limit != 0 ? config->step_limit
                                                           : SIZE_MAX);
-  struct timespec deadline;
-  if (config->time_limit > 0 && timespec_get(&deadline, TIME_UTC) == TIME_UTC) {
-    double seconds = floor(config->time_limit);
-    /* Far beyond any evaluation, and within the range of time_t. */
-    if (seconds > 1e9)
-      seconds = 1e9;
-    long nanos = (long)((config->time_limit - seconds) * 1e9);
-    deadline.tv_sec += (time_t)seconds;
-    deadline.tv_nsec += nanos;
-    if (deadline.tv_nsec >= 1000000000L) {
-      deadline.tv_sec++;
-      deadline.tv_nsec -= 1000000000L;
+  scheme__budget_stop(budget, SCHEME_OK);
+  /* Beyond a billion seconds, a time limit makes no difference. */
+  double limit = config->time_limit;
+  if (limit > 0 && limit < 1e9) {
+    struct timespec deadline = {0, 0};
+    /* Without a clock, the deadline is past at once. */
+    if (timespec_get(&deadline, TIME_UTC) == TIME_UTC) {
+      double seconds = floor(limit);
+      deadline.tv_sec += (time_t)seconds;
+      deadline.tv_nsec += (long)((limit - seconds) * 1e9);
+      if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+      }
     }
     scheme__budget_set_deadline(budget, &deadline);
   }
+  reset_ports(instance);
   size_t old_bits = bigint_set_max_bits(number_bits(config));
 
   /* The source, the last result, a faulty form and the report. */
-  scheme_value vals[4] = {scheme_false(), scheme_unspecified(), scheme_false(),
-                          scheme_false()};
-  scheme__gc_root root = {vals, 4, NULL};
+  scheme_value vals[V_COUNT] = {scheme_false(), scheme_unspecified(),
+                                scheme_false(), scheme_false()};
+  scheme__gc_root root = {vals, V_COUNT, NULL};
   scheme__gc_push_root(gc, &root);
   scheme_read_error read_error;
   scheme_syntax_error syntax_error;
   scheme_status s =
-      scheme_open_input_utf8(gc, (const uint8_t *)text, len, &vals[0]);
+      scheme_open_input_utf8(gc, (const uint8_t *)text, len, &vals[V_INPUT]);
   if (s == SCHEME_OK)
     s = eval_all(instance, vals, &read_error, &syntax_error);
   for (size_t k = 1; k < 3; k++) {
     scheme_status flushed = scheme_flush_output_port(gc, instance->ports[k]);
-    if (s == SCHEME_OK)
+    /* The program may have closed the port, which is renewed next time. */
+    if (s == SCHEME_OK && flushed != SCHEME_ERROR_CLOSED_PORT)
       s = flushed;
   }
+  /* Output beyond the limit may have failed only at the flush. */
+  if (budget->stop == SCHEME_ERROR_OUTPUT_LIMIT)
+    s = SCHEME_ERROR_OUTPUT_LIMIT;
+  scheme__budget_stop(budget, SCHEME_OK);
   /* The report takes no steps, but may need memory and numbers. */
   scheme__budget_set_fuel(budget, SIZE_MAX);
   scheme__budget_set_deadline(budget, NULL);
   bigint_set_max_bits(SIZE_MAX);
   if (text_out != NULL) {
-    if (scheme_open_output_string(gc, &vals[3]) == SCHEME_OK &&
+    if (scheme_open_output_string(gc, &vals[V_REPORT]) == SCHEME_OK &&
         report(instance, s, vals, &read_error, &syntax_error) == SCHEME_OK)
-      *text_out = collected(gc, vals[3]);
+      *text_out = collected(gc, vals[V_REPORT]);
     /* Without its report, the evaluation ran out of memory after all. */
     if (*text_out == NULL) {
       s = SCHEME_ERROR_OUT_OF_MEMORY;
@@ -349,12 +393,15 @@ scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
 static scheme_status call_host(scheme_vm *vm, scheme_value *args, size_t argc,
                                scheme_value *result) {
   const host *h = scheme__vm_primitive_data(vm);
-  scheme_call call = {vm, args, argc, result, NULL, 0, 0, ""};
+  scheme_call call = {vm, args, argc, result, NULL, 0, 0, false, ""};
   bool ok = h->procedure(&call, h->data);
   for (size_t k = 0; k < call.string_count; k++)
     free(call.strings[k]);
   free(call.strings);
   scheme__gc_release(scheme__vm_gc(vm), NULL, call.string_bytes);
+  /* Exhausted memory ends the evaluation, whatever the host made of it. */
+  if (call.out_of_memory)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
   if (ok)
     return SCHEME_OK;
   return scheme__vm_fail(vm, SCHEME_ERROR_OUT_OF_RANGE, "%s",
@@ -366,7 +413,7 @@ bool scheme_instance_define(scheme_instance *instance, const char *name,
                             size_t min_args, size_t max_args,
                             scheme_host_procedure *procedure, void *data) {
   size_t len = strlen(name);
-  if (min_args > max_args)
+  if (min_args > max_args || !unicode_is_valid_utf8((const uint8_t *)name, len))
     return false;
   host *h = malloc(sizeof(*h) + len + 1);
   if (h == NULL)
@@ -443,7 +490,8 @@ const char *scheme_call_arg_string(scheme_call *call, size_t k, size_t *len) {
   scheme_value v = call->args[k];
   size_t n = scheme_string_utf8_length(v);
   /* The text counts toward the heap while it lives. */
-  if (!scheme__gc_try_account(scheme__vm_gc(call->vm), n + 1))
+  call->out_of_memory = true;
+  if (!scheme__gc_charge(scheme__vm_gc(call->vm), n + 1))
     return NULL;
   call->string_bytes += n + 1;
   char **strings =
@@ -454,7 +502,9 @@ const char *scheme_call_arg_string(scheme_call *call, size_t k, size_t *len) {
   char *text = malloc(n + 1);
   if (text == NULL)
     return NULL;
-  scheme_string_to_utf8(v, (uint8_t *)text);
+  call->out_of_memory = false;
+  /* Taken again, since charging may have collected. */
+  scheme_string_to_utf8(call->args[k], (uint8_t *)text);
   text[n] = '\0';
   call->strings[call->string_count++] = text;
   if (len != NULL)
@@ -466,18 +516,30 @@ void scheme_call_return_boolean(scheme_call *call, bool value) {
   *call->result = scheme_make_boolean(value);
 }
 
+/* Notes whether memory ran out, which ends the evaluation. */
+static bool allocated(scheme_call *call, bool ok) {
+  if (!ok)
+    call->out_of_memory = true;
+  return ok;
+}
+
 bool scheme_call_return_integer(scheme_call *call, int64_t value) {
-  return scheme_make_integer(scheme__vm_gc(call->vm), value, call->result);
+  return allocated(
+      call, scheme_make_integer(scheme__vm_gc(call->vm), value, call->result));
 }
 
 bool scheme_call_return_real(scheme_call *call, double value) {
-  return scheme_make_flonum(scheme__vm_gc(call->vm), value, call->result);
+  return allocated(
+      call, scheme_make_flonum(scheme__vm_gc(call->vm), value, call->result));
 }
 
 bool scheme_call_return_string(scheme_call *call, const char *text,
                                size_t len) {
-  return scheme_make_string_utf8(scheme__vm_gc(call->vm), (const uint8_t *)text,
-                                 len, call->result);
+  if (!unicode_is_valid_utf8((const uint8_t *)text, len))
+    return false;
+  return allocated(call, scheme_make_string_utf8(scheme__vm_gc(call->vm),
+                                                 (const uint8_t *)text, len,
+                                                 call->result));
 }
 
 void scheme_call_fail(scheme_call *call, const char *message) {

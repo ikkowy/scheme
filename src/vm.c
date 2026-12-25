@@ -102,7 +102,10 @@ static size_t fixnum_index(scheme_value v) {
 
 typedef enum { ENSURE_OK, ENSURE_OVERFLOW, ENSURE_NO_MEMORY } ensure_result;
 
-/* Makes room for needed slots in all. */
+/*
+ * Makes room for needed slots in all. Values outside the stack and the
+ * registers must be rooted, since this may collect.
+ */
 static ensure_result ensure(scheme_vm *vm, size_t needed) {
   size_t limit = vm->stack_limit + (vm->in_reserve ? STACK_RESERVE : 0);
   if (needed > limit)
@@ -112,9 +115,9 @@ static ensure_result ensure(scheme_vm *vm, size_t needed) {
   size_t cap = vm->stack_cap;
   while (cap < needed)
     cap = cap <= limit / 2 ? cap * 2 : limit;
-  /* The stack counts toward the heap; collecting here would move objects. */
+  /* The stack counts toward the heap, so this may collect. */
   size_t more = (cap - vm->stack_cap) * sizeof(scheme_value);
-  if (!scheme__gc_try_account(vm->gc, more))
+  if (!scheme__gc_charge(vm->gc, more))
     return ENSURE_NO_MEMORY;
   scheme_value *stack = realloc(STACK, cap * sizeof(*stack));
   if (stack == NULL) {
@@ -192,11 +195,13 @@ static scheme_status raise_object(scheme_vm *vm, scheme_value obj) {
     vm->regs[REG_RAISED] = obj;
     return SCHEME_ERROR_UNCAUGHT;
   }
+  SCHEME_GC_PROTECT(vm->gc, obj);
   ensure_result r = ensure(vm, SP + 5);
   if (r == ENSURE_OVERFLOW) {
     vm->in_reserve = true;
     r = ensure(vm, SP + 5);
   }
+  SCHEME_GC_UNPROTECT(vm->gc, obj);
   if (r != ENSURE_OK)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   push(vm, vm->regs[REG_CLOSURE]);
@@ -211,9 +216,12 @@ static scheme_status raise_object(scheme_vm *vm, scheme_value obj) {
 /* Raises an error with the message and the irritants in REG_TEMP. */
 static scheme_status raise_error(scheme_vm *vm, scheme_error_kind kind,
                                  const char *message) {
+  /* A message cut to fit a buffer, or from the host, may end mid-character. */
+  size_t len = strlen(message);
+  while (len > 0 && !unicode_is_valid_utf8((const uint8_t *)message, len))
+    len--;
   scheme_value text, obj;
-  if (!scheme_make_string_utf8(vm->gc, (const uint8_t *)message,
-                               strlen(message), &text) ||
+  if (!scheme_make_string_utf8(vm->gc, (const uint8_t *)message, len, &text) ||
       !scheme_make_error_object(vm->gc, kind, text, vm->regs[REG_TEMP],
                                 current_position(vm), &obj))
     return SCHEME_ERROR_OUT_OF_MEMORY;
@@ -342,6 +350,8 @@ static const char *status_text(scheme_status s) {
     return "time limit reached";
   case SCHEME_ERROR_INTERRUPTED:
     return "interrupted";
+  case SCHEME_ERROR_OUTPUT_LIMIT:
+    return "output limit reached";
   case SCHEME_EXIT:
     return "exit";
   }
@@ -353,6 +363,9 @@ static scheme_status primitive_failed(scheme_vm *vm, size_t base, size_t argc,
                                       scheme_status status) {
   if (scheme__is_fatal(status))
     return status;
+  /* A failed tail call may have dropped arguments. */
+  if (argc > SP - base - 1)
+    argc = SP - base - 1;
   const char *name = scheme__primitive_of(STACK[base])->name;
   const char *text = vm->message[0] != '\0' ? vm->message : status_text(status);
   char message[400];
@@ -418,6 +431,7 @@ static scheme_status call(scheme_vm *vm, size_t base) {
       ensure_result r = ensure(vm, SP + 1);
       if (r != ENSURE_OK)
         return overflow(vm, r);
+      proc = STACK[base];
       memmove(&STACK[base + 2], &STACK[base + 1], argc * sizeof(scheme_value));
       STACK[base + 1] = proc;
       STACK[base] = vm->regs[REG_INVOKE];
@@ -557,20 +571,17 @@ static scheme_status inline_arith(scheme_vm *vm, size_t a, scheme__opcode op) {
   return SCHEME_OK;
 }
 
-/* = < > <= >= of two fixnums or two flonums. */
+/*
+ * = < > <= >= of two flonums on the heap; run() does fixnums and flonums
+ * in the value.
+ */
 static scheme_status inline_compare(scheme_vm *vm, size_t a,
                                     scheme__opcode op) {
   scheme_value x = STACK[SP - 2], y = STACK[SP - 1];
-  int order; /* -1, 0, 1, or 2 if unordered */
-  if (scheme_is_fixnum(x) && scheme_is_fixnum(y)) {
-    intptr_t i = scheme_fixnum_value(x), j = scheme_fixnum_value(y);
-    order = i < j ? -1 : i > j;
-  } else if (scheme_is_flonum(x) && scheme_is_flonum(y)) {
-    double dx = scheme_flonum_value(x), dy = scheme_flonum_value(y);
-    order = dx < dy ? -1 : dx > dy ? 1 : dx == dy ? 0 : 2;
-  } else {
+  if (!scheme_is_flonum(x) || !scheme_is_flonum(y))
     return call_global(vm, a, 2);
-  }
+  double dx = scheme_flonum_value(x), dy = scheme_flonum_value(y);
+  int order = dx < dy ? -1 : dx > dy ? 1 : dx == dy ? 0 : 2; /* 2: unordered */
   bool r;
   switch (op) {
   case SCHEME__OP_NUMBER_EQ:
@@ -719,7 +730,7 @@ static const scheme__code *simple_entry(const scheme_vm *vm, size_t base,
     vm->regs[REG_CLOSURE] = stack[fp];                                         \
     pc = 0;                                                                    \
   } while (0)
-/* Takes a step of the budget, which may end the run. */
+/* Like scheme__budget_step(), with the registers saved around a check. */
 #define STEP()                                                                 \
   do {                                                                         \
     if (budget->ticks != 0)                                                    \
@@ -1208,7 +1219,12 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
       vm->stack_cap = RETAINED_STACK;
     }
   }
-  if (ensure(vm, 4 + argc) != ENSURE_OK)
+  SCHEME_GC_PROTECT(vm->gc, proc);
+  SCHEME_GC_PROTECT(vm->gc, args);
+  ensure_result r = ensure(vm, 4 + argc);
+  SCHEME_GC_UNPROTECT(vm->gc, args);
+  SCHEME_GC_UNPROTECT(vm->gc, proc);
+  if (r != ENSURE_OK)
     return SCHEME_ERROR_OUT_OF_MEMORY;
 
   vm->running = true;
@@ -1285,7 +1301,9 @@ scheme_value scheme_vm_value(scheme_value result, size_t k) {
 }
 
 void scheme__vm_set_stack_limit(scheme_vm *vm, size_t slots) {
-  vm->stack_limit = slots;
+  /* Room for the reserve, and for doubling without overflow. */
+  size_t most = (SIZE_MAX / sizeof(scheme_value) - STACK_RESERVE) / 2;
+  vm->stack_limit = slots < most ? slots : most;
 }
 
 void scheme__vm_set_fuel(scheme_vm *vm, size_t steps) {
@@ -1487,11 +1505,14 @@ scheme_status scheme__vm_tail_call(scheme_vm *vm, scheme_value proc,
   size_t base = vm->call_base;
   if (n > SIZE_MAX / 2 - base - count)
     return SCHEME_ERROR_RESTRICTION;
-  if (count > 0)
-    memmove(&STACK[base + 1], &STACK[base + 1 + first],
-            count * sizeof(scheme_value));
-  SP = base + 1 + count;
-  switch (ensure(vm, base + 2 + count + n)) {
+  scheme__budget_work(vm->budget, n);
+  /* Before the arguments move, so that a failure still finds them. */
+  SCHEME_GC_PROTECT(vm->gc, proc);
+  SCHEME_GC_PROTECT(vm->gc, list);
+  ensure_result r = ensure(vm, base + 2 + count + n);
+  SCHEME_GC_UNPROTECT(vm->gc, list);
+  SCHEME_GC_UNPROTECT(vm->gc, proc);
+  switch (r) {
   case ENSURE_OK:
     break;
   case ENSURE_OVERFLOW:
@@ -1499,6 +1520,10 @@ scheme_status scheme__vm_tail_call(scheme_vm *vm, scheme_value proc,
   case ENSURE_NO_MEMORY:
     return SCHEME_ERROR_OUT_OF_MEMORY;
   }
+  if (count > 0)
+    memmove(&STACK[base + 1], &STACK[base + 1 + first],
+            count * sizeof(scheme_value));
+  SP = base + 1 + count;
   STACK[base] = proc;
   for (; scheme_is_pair(list); list = scheme_cdr(list))
     push(vm, scheme_car(list));
@@ -1514,9 +1539,14 @@ scheme_status scheme__vm_capture(scheme_vm *vm, scheme_value *out) {
 
 scheme_status scheme__vm_resume(scheme_vm *vm, scheme_value k,
                                 scheme_value value) {
-  const scheme__continuation *c = scheme__continuation_of(k);
-  if (ensure(vm, c->length + 1) != ENSURE_OK)
+  SCHEME_GC_PROTECT(vm->gc, k);
+  SCHEME_GC_PROTECT(vm->gc, value);
+  ensure_result r = ensure(vm, scheme__continuation_of(k)->length + 1);
+  SCHEME_GC_UNPROTECT(vm->gc, value);
+  SCHEME_GC_UNPROTECT(vm->gc, k);
+  if (r != ENSURE_OK)
     return SCHEME_ERROR_OUT_OF_MEMORY;
+  const scheme__continuation *c = scheme__continuation_of(k);
   memcpy(STACK, c->stack, c->length * sizeof(scheme_value));
   SP = c->length;
   return_to_caller(vm, c->length, value);

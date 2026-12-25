@@ -214,7 +214,17 @@ bool scheme__make_heap_flonum(scheme_gc *gc, double d, scheme_value *out) {
  * Computes n/d as a correctly rounded double, for n >= 0 and d > 0, with
  * round half to even, including subnormal results and overflow to infinity.
  */
+static bool ratio_to_double(const bigint *n, const bigint *d, double *out);
+
 bool scheme__ratio_to_double(const bigint *n, const bigint *d, double *out) {
+  /* The scaled operands are temporary, and may exceed the size limit. */
+  size_t limit = bigint_set_max_bits(SIZE_MAX);
+  bool ok = ratio_to_double(n, d, out);
+  bigint_set_max_bits(limit);
+  return ok;
+}
+
+static bool ratio_to_double(const bigint *n, const bigint *d, double *out) {
   if (bigint_sign(n) == 0) {
     *out = 0.0;
     return true;
@@ -369,15 +379,11 @@ bool scheme_make_rectangular(scheme_gc *gc, scheme_value real,
   return ok;
 }
 
-static scheme_status status_of(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
-
 scheme_status scheme_inexact(scheme_gc *gc, scheme_value z, scheme_value *out) {
   if (!scheme_is_number(z))
     return SCHEME_ERROR_WRONG_TYPE;
   if (!scheme_is_compnum(z))
-    return status_of(real_to_inexact(gc, z, out));
+    return scheme__number_status(real_to_inexact(gc, z, out));
   if (!scheme_is_exact(z)) {
     *out = z;
     return SCHEME_OK;
@@ -391,7 +397,7 @@ scheme_status scheme_inexact(scheme_gc *gc, scheme_value z, scheme_value *out) {
             make_compnum(gc, real, imag, out);
   SCHEME_GC_UNPROTECT(gc, real);
   SCHEME_GC_UNPROTECT(gc, z);
-  return status_of(ok);
+  return scheme__number_status(ok);
 }
 
 scheme_status scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out) {
@@ -405,7 +411,7 @@ scheme_status scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out) {
     double x = scheme_flonum_value(z);
     if (!isfinite(x))
       return SCHEME_ERROR_OUT_OF_RANGE;
-    return status_of(scheme__double_to_exact(gc, x, out));
+    return scheme__number_status(scheme__double_to_exact(gc, x, out));
   }
   double re = scheme_flonum_value(scheme_compnum_real(z));
   double im = scheme_flonum_value(scheme_compnum_imag(z));
@@ -420,5 +426,5 @@ scheme_status scheme_exact(scheme_gc *gc, scheme_value z, scheme_value *out) {
             scheme_make_rectangular(gc, real, imag, out);
   SCHEME_GC_UNPROTECT(gc, real);
   SCHEME_GC_UNPROTECT(gc, z);
-  return status_of(ok);
+  return scheme__number_status(ok);
 }

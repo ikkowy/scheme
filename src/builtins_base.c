@@ -11,16 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
-PRIMITIVE(p_eq) {
+SCHEME__PRIMITIVE(p_eq) {
   *result = scheme_make_boolean(scheme_is_eq(args[0], args[1]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_eqv) {
+SCHEME__PRIMITIVE(p_eqv) {
   *result = scheme_make_boolean(scheme__is_eqv(args[0], args[1]));
   return SCHEME_OK;
 }
@@ -62,18 +58,25 @@ static bool is_equal_bytevector(scheme_value a, scheme_value b) {
  * vectors met again are assumed equal, which holds if no difference turns
  * up anywhere else.
  */
-static scheme_status is_equal(scheme_value a, scheme_value b, bool *out) {
-  idmap *parents = idmap_new();
+static scheme_status is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
+                              bool *out, size_t *work) {
+  idmap *parents = idmap_new_counted(scheme__gc_counter(gc));
   scheme_value *stack = NULL;
   size_t depth = 0, cap = 0;
   bool ok = parents != NULL, equal = true;
   scheme_value x = a, y = b;
   for (;;) {
     if (!scheme__is_eqv(x, y)) {
-      if (scheme_is_string(x) && scheme_is_string(y)) {
-        equal = is_equal_string(x, y);
-      } else if (scheme_is_bytevector(x) && scheme_is_bytevector(y)) {
-        equal = is_equal_bytevector(x, y);
+      bool is_text = scheme_is_string(x) && scheme_is_string(y);
+      bool is_bytes = scheme_is_bytevector(x) && scheme_is_bytevector(y);
+      if (is_text || is_bytes) {
+        /* Found equal before, the pair is not compared again. */
+        scheme_value rx = find(parents, x), ry = find(parents, y);
+        if (!scheme_is_eq(rx, ry)) {
+          equal = is_text ? is_equal_string(x, y) : is_equal_bytevector(x, y);
+          if (equal)
+            ok = idmap_put(parents, rx, ry) && idmap_put(parents, ry, ry);
+        }
       } else if ((scheme_is_pair(x) && scheme_is_pair(y)) ||
                  (scheme_is_vector(x) && scheme_is_vector(y) &&
                   scheme_vector_length(x) == scheme_vector_length(y))) {
@@ -106,6 +109,7 @@ static scheme_status is_equal(scheme_value a, scheme_value b, bool *out) {
     }
     if (!ok || !equal || depth == 0)
       break;
+    ++*work;
     y = stack[--depth];
     x = stack[--depth];
   }
@@ -115,19 +119,22 @@ static scheme_status is_equal(scheme_value a, scheme_value b, bool *out) {
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
-PRIMITIVE(p_equal) {
+SCHEME__PRIMITIVE(p_equal) {
   bool equal;
-  scheme_status s = is_equal(args[0], args[1], &equal);
+  size_t work = 0;
+  scheme_status s =
+      is_equal(scheme__vm_gc(vm), args[0], args[1], &equal, &work);
+  scheme__vm_work(vm, work);
   *result = scheme_make_boolean(equal);
   return s;
 }
 
-PRIMITIVE(p_not) {
+SCHEME__PRIMITIVE(p_not) {
   *result = scheme_make_boolean(scheme_is_false(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_boolean_p) {
+SCHEME__PRIMITIVE(p_boolean_p) {
   *result = scheme_make_boolean(scheme_is_boolean(args[0]));
   return SCHEME_OK;
 }
@@ -147,29 +154,29 @@ static scheme_status all_eq(scheme_vm *vm, scheme_value *args, size_t argc,
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_boolean_eq) {
+SCHEME__PRIMITIVE(p_boolean_eq) {
   return all_eq(vm, args, argc, scheme_is_boolean, result);
 }
 
-PRIMITIVE(p_pair_p) {
+SCHEME__PRIMITIVE(p_pair_p) {
   *result = scheme_make_boolean(scheme_is_pair(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_cons) {
+SCHEME__PRIMITIVE(p_cons) {
   return scheme_make_pair(scheme__vm_gc(vm), args[0], args[1], result)
              ? SCHEME_OK
              : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
-PRIMITIVE(p_car) {
+SCHEME__PRIMITIVE(p_car) {
   scheme_status s = scheme__expect(vm, scheme_is_pair(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_car(args[0]);
   return s;
 }
 
-PRIMITIVE(p_cdr) {
+SCHEME__PRIMITIVE(p_cdr) {
   scheme_status s = scheme__expect(vm, scheme_is_pair(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_cdr(args[0]);
@@ -189,7 +196,7 @@ static scheme_status cxr(scheme_vm *vm, scheme_value v, const char *path,
 }
 
 #define CXR(path)                                                              \
-  PRIMITIVE(p_c##path##r) { return cxr(vm, args[0], #path, result); }
+  SCHEME__PRIMITIVE(p_c##path##r) { return cxr(vm, args[0], #path, result); }
 
 CXR(aa)
 CXR(ad)
@@ -220,7 +227,7 @@ CXR(ddad)
 CXR(ddda)
 CXR(dddd)
 
-PRIMITIVE(p_set_car) {
+SCHEME__PRIMITIVE(p_set_car) {
   scheme_status s = scheme__expect(vm, scheme_is_pair(args[0]), 0);
   if (s == SCHEME_OK)
     s = scheme__mutable(vm, args[0], 0);
@@ -229,7 +236,7 @@ PRIMITIVE(p_set_car) {
   return s;
 }
 
-PRIMITIVE(p_set_cdr) {
+SCHEME__PRIMITIVE(p_set_cdr) {
   scheme_status s = scheme__expect(vm, scheme_is_pair(args[0]), 0);
   if (s == SCHEME_OK)
     s = scheme__mutable(vm, args[0], 0);
@@ -238,24 +245,25 @@ PRIMITIVE(p_set_cdr) {
   return s;
 }
 
-PRIMITIVE(p_null_p) {
+SCHEME__PRIMITIVE(p_null_p) {
   *result = scheme_make_boolean(scheme_is_empty_list(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_list_p) {
-  size_t n;
+SCHEME__PRIMITIVE(p_list_p) {
+  size_t n = 0;
   *result = scheme_make_boolean(scheme__list_length(args[0], &n));
+  scheme__vm_work(vm, n);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_list) {
+SCHEME__PRIMITIVE(p_list) {
   return scheme__list_from(scheme__vm_gc(vm), args, argc, result)
              ? SCHEME_OK
              : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
-PRIMITIVE(p_make_list) {
+SCHEME__PRIMITIVE(p_make_list) {
   size_t n;
   scheme_status s = scheme__index(vm, args, 0, SIZE_MAX, &n);
   if (s != SCHEME_OK)
@@ -275,9 +283,11 @@ PRIMITIVE(p_make_list) {
   return s;
 }
 
-PRIMITIVE(p_length) {
-  size_t n;
-  if (!scheme__list_length(args[0], &n))
+SCHEME__PRIMITIVE(p_length) {
+  size_t n = 0;
+  bool proper = scheme__list_length(args[0], &n);
+  scheme__vm_work(vm, n);
+  if (!proper)
     return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
   if (n > SCHEME_FIXNUM_MAX)
     return SCHEME_ERROR_RESTRICTION;
@@ -325,7 +335,7 @@ static scheme_status copy_list(scheme_gc *gc, scheme_value list,
   return s;
 }
 
-PRIMITIVE(p_append) {
+SCHEME__PRIMITIVE(p_append) {
   if (argc == 0) {
     *result = scheme_empty_list();
     return SCHEME_OK;
@@ -347,7 +357,7 @@ PRIMITIVE(p_append) {
   return s;
 }
 
-PRIMITIVE(p_reverse) {
+SCHEME__PRIMITIVE(p_reverse) {
   size_t n;
   if (!scheme__list_length(args[0], &n))
     return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
@@ -370,7 +380,7 @@ PRIMITIVE(p_reverse) {
 
 /*
  * The list after k pairs, which must exist. On a circular list, the steps
- * around the cycle are skipped, so that a large k takes no long.
+ * around the cycle are skipped, so that a large k does not take long.
  */
 static scheme_status tail_of(scheme_vm *vm, scheme_value *args,
                              scheme_value *out) {
@@ -379,6 +389,7 @@ static scheme_status tail_of(scheme_vm *vm, scheme_value *args,
   if (s != SCHEME_OK)
     return s;
   scheme_value l = args[0], slow = args[0];
+  scheme__vm_work(vm, k);
   for (size_t steps = 1; k > 0; k--, steps++) {
     if (!scheme_is_pair(l))
       return scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
@@ -394,9 +405,9 @@ static scheme_status tail_of(scheme_vm *vm, scheme_value *args,
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_list_tail) { return tail_of(vm, args, result); }
+SCHEME__PRIMITIVE(p_list_tail) { return tail_of(vm, args, result); }
 
-PRIMITIVE(p_list_ref) {
+SCHEME__PRIMITIVE(p_list_ref) {
   scheme_value l = scheme_false();
   scheme_status s = tail_of(vm, args, &l);
   if (s == SCHEME_OK && !scheme_is_pair(l))
@@ -406,7 +417,7 @@ PRIMITIVE(p_list_ref) {
   return s;
 }
 
-PRIMITIVE(p_list_set) {
+SCHEME__PRIMITIVE(p_list_set) {
   scheme_value l = scheme_false();
   scheme_status s = tail_of(vm, args, &l);
   if (s == SCHEME_OK && !scheme_is_pair(l))
@@ -418,7 +429,7 @@ PRIMITIVE(p_list_set) {
   return s;
 }
 
-PRIMITIVE(p_list_copy) {
+SCHEME__PRIMITIVE(p_list_copy) {
   size_t n;
   if (!scheme__list_length(args[0], &n) && scheme_is_pair(args[0])) {
     /* A circular list has no end to copy to. */
@@ -451,6 +462,7 @@ static scheme_status search(scheme_vm *vm, scheme_value *args, bool eqv,
     }
     if (eqv ? scheme__is_eqv(args[0], e) : scheme_is_eq(args[0], e)) {
       *result = alist ? scheme_car(l) : l;
+      scheme__vm_work(vm, steps);
       return SCHEME_OK;
     }
     if (++steps % 2 == 0) {
@@ -460,27 +472,28 @@ static scheme_status search(scheme_vm *vm, scheme_value *args, bool eqv,
     }
   }
   *result = scheme_false();
+  scheme__vm_work(vm, steps);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_memq) { return search(vm, args, false, false, result); }
+SCHEME__PRIMITIVE(p_memq) { return search(vm, args, false, false, result); }
 
-PRIMITIVE(p_memv) { return search(vm, args, true, false, result); }
+SCHEME__PRIMITIVE(p_memv) { return search(vm, args, true, false, result); }
 
-PRIMITIVE(p_assq) { return search(vm, args, false, true, result); }
+SCHEME__PRIMITIVE(p_assq) { return search(vm, args, false, true, result); }
 
-PRIMITIVE(p_assv) { return search(vm, args, true, true, result); }
+SCHEME__PRIMITIVE(p_assv) { return search(vm, args, true, true, result); }
 
-PRIMITIVE(p_symbol_p) {
+SCHEME__PRIMITIVE(p_symbol_p) {
   *result = scheme_make_boolean(scheme_is_symbol(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_symbol_eq) {
+SCHEME__PRIMITIVE(p_symbol_eq) {
   return all_eq(vm, args, argc, scheme_is_symbol, result);
 }
 
-PRIMITIVE(p_symbol_to_string) {
+SCHEME__PRIMITIVE(p_symbol_to_string) {
   scheme_status s = scheme__expect(vm, scheme_is_symbol(args[0]), 0);
   if (s == SCHEME_OK &&
       !scheme_symbol_to_string(scheme__vm_gc(vm), args[0], result))
@@ -488,7 +501,7 @@ PRIMITIVE(p_symbol_to_string) {
   return s;
 }
 
-PRIMITIVE(p_string_to_symbol) {
+SCHEME__PRIMITIVE(p_string_to_symbol) {
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK &&
       !scheme_string_to_symbol(scheme__vm_gc(vm), args[0], result))

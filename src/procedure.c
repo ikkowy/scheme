@@ -23,16 +23,14 @@ bool scheme_make_primitive(scheme_gc *gc, scheme_primitive_fn *fn,
   return true;
 }
 
-/* A malloc'd copy of size bytes; NULL for none. */
-static bool copy(const void *src, size_t size, void **out) {
-  *out = NULL;
+/* A copy of size bytes counted toward the heap; NULL if none or failed. */
+static void *copy_counted(scheme_gc *gc, const void *src, size_t size) {
   if (size == 0)
-    return true;
-  *out = malloc(size);
-  if (*out == NULL)
-    return false;
-  memcpy(*out, src, size);
-  return true;
+    return NULL;
+  void *copy = scheme__gc_malloc(gc, size);
+  if (copy != NULL)
+    memcpy(copy, src, size);
+  return copy;
 }
 
 bool scheme__make_code(scheme_gc *gc, const scheme__code_template *t,
@@ -45,30 +43,24 @@ bool scheme__make_code(scheme_gc *gc, const scheme__code_template *t,
   for (size_t k = 0; k < t->constant_count; k++)
     scheme_vector_set(gc, constants, k, t->constants[k]);
 
-  void *code, *lines;
   size_t code_size = t->length * sizeof(*t->code);
   size_t lines_size = t->line_count * sizeof(*t->lines);
-  if (!copy(t->code, code_size, &code)) {
-    return false;
-  }
-  if (!copy(t->lines, lines_size, &lines)) {
-    free(code);
-    return false;
-  }
-
   scheme_value name = t->name;
   SCHEME_GC_PROTECT(gc, constants);
   SCHEME_GC_PROTECT(gc, name);
-  scheme__code *c =
-      (scheme__code *)scheme_gc_allocate(gc, SCHEME_TYPE_CODE, sizeof(*c));
+  /* The buffers are counted toward the heap before they exist. */
+  void *code = copy_counted(gc, t->code, code_size);
+  void *lines = copy_counted(gc, t->lines, lines_size);
+  scheme__code *c = NULL;
+  if ((code != NULL || code_size == 0) && (lines != NULL || lines_size == 0))
+    c = (scheme__code *)scheme_gc_allocate(gc, SCHEME_TYPE_CODE, sizeof(*c));
   SCHEME_GC_UNPROTECT(gc, name);
   SCHEME_GC_UNPROTECT(gc, constants);
   if (c == NULL) {
-    free(code);
-    free(lines);
+    scheme__gc_release(gc, code, code != NULL ? code_size : 0);
+    scheme__gc_release(gc, lines, lines != NULL ? lines_size : 0);
     return false;
   }
-  scheme__gc_account(gc, code_size + lines_size);
   c->code = code;
   c->length = t->length;
   c->lines = lines;
@@ -110,20 +102,21 @@ bool scheme__make_continuation(scheme_gc *gc, const scheme_value *stack,
                                scheme_value *out) {
   if (length > SIZE_MAX / sizeof(scheme_value))
     return false;
+  size_t size = length * sizeof(scheme_value);
   SCHEME_GC_PROTECT(gc, winders);
-  scheme__continuation *k = (scheme__continuation *)scheme_gc_allocate(
-      gc, SCHEME_TYPE_CONTINUATION, sizeof(*k));
+  scheme_value *copy_of_stack = size > 0 ? scheme__gc_malloc(gc, size) : NULL;
+  scheme__continuation *k = NULL;
+  if (copy_of_stack != NULL || size == 0)
+    k = (scheme__continuation *)scheme_gc_allocate(gc, SCHEME_TYPE_CONTINUATION,
+                                                   sizeof(*k));
   SCHEME_GC_UNPROTECT(gc, winders);
-  if (k == NULL)
+  if (k == NULL) {
+    scheme__gc_release(gc, copy_of_stack, copy_of_stack != NULL ? size : 0);
     return false;
+  }
   /* Copied only now, after the stack has seen the last collection. */
-  scheme_value *copy_of_stack;
-  k->stack = NULL;
-  k->length = 0;
-  k->winders = scheme_false();
-  if (!copy(stack, length * sizeof(scheme_value), (void **)&copy_of_stack))
-    return false;
-  scheme__gc_account(gc, length * sizeof(scheme_value));
+  if (size > 0)
+    memcpy(copy_of_stack, stack, size);
   k->stack = copy_of_stack;
   k->length = length;
   k->winders = winders;

@@ -46,22 +46,6 @@ scheme_value scheme__port_argument(scheme_vm *vm, const scheme_value *args,
   return argc > index ? args[index] : scheme__vm_get(vm, r);
 }
 
-bool scheme__list_length(scheme_value v, size_t *out) {
-  size_t n = 0;
-  scheme_value slow = v;
-  while (scheme_is_pair(v)) {
-    v = scheme_cdr(v);
-    n++;
-    if (n % 2 == 0) {
-      slow = scheme_cdr(slow);
-      if (scheme_is_eq(slow, v) && scheme_is_pair(v))
-        return false;
-    }
-  }
-  *out = n;
-  return scheme_is_empty_list(v);
-}
-
 bool scheme__list_from(scheme_gc *gc, const scheme_value *values, size_t count,
                        scheme_value *out) {
   scheme_value list = scheme_empty_list();

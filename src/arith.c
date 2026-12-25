@@ -35,10 +35,6 @@ static scheme_value fixnum(intptr_t n) { return scheme_make_fixnum(n); }
 
 static bool is_exact_zero(scheme_value v) { return scheme_is_eq(v, fixnum(0)); }
 
-static scheme_status status_of(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
-
 /*
  * The run_* functions protect the arguments, retry an operation once after
  * a collection if memory runs out, and only write outputs on success. A
@@ -133,7 +129,7 @@ static bool to_complex(scheme_value z, double complex *out) {
 }
 
 static scheme_status make_flonum(scheme_gc *gc, double x, scheme_value *out) {
-  return status_of(scheme_make_flonum(gc, x, out));
+  return scheme__number_status(scheme_make_flonum(gc, x, out));
 }
 
 static scheme_status make_inexact_complex(scheme_gc *gc, double complex c,
@@ -144,7 +140,7 @@ static scheme_status make_inexact_complex(scheme_gc *gc, double complex c,
             scheme_make_flonum(gc, cimag(c), &t[1]) &&
             scheme_make_rectangular(gc, t[0], t[1], out);
   SCHEME_GC_UNPROTECT(gc, t);
-  return status_of(ok);
+  return scheme__number_status(ok);
 }
 
 static void split(scheme_value z, scheme_value *re, scheme_value *im) {
@@ -231,7 +227,17 @@ bool scheme_is_odd(scheme_value n) {
 bool scheme_is_even(scheme_value n) { return !scheme_is_odd(n); }
 
 /* Compares exact rationals. */
+static bool compare_products(scheme_value a, scheme_value b, int *out);
+
 static bool exact_compare(scheme_value a, scheme_value b, int *out) {
+  /* The cross products are temporary, and may exceed the size limit. */
+  size_t limit = bigint_set_max_bits(SIZE_MAX);
+  bool ok = compare_products(a, b, out);
+  bigint_set_max_bits(limit);
+  return ok;
+}
+
+static bool compare_products(scheme_value a, scheme_value b, int *out) {
   if (scheme_is_fixnum(a) && scheme_is_fixnum(b)) {
     intptr_t x = scheme_fixnum_value(a), y = scheme_fixnum_value(b);
     *out = (x > y) - (x < y);
@@ -284,7 +290,7 @@ static scheme_status compare_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   int c;
   if (!scheme_is_flonum(a) && !scheme_is_flonum(b)) {
     if (!exact_compare(a, b, &c))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     *out = (scheme_order)c;
     return SCHEME_OK;
   }
@@ -315,7 +321,7 @@ static scheme_status compare_impl(scheme_gc *gc, scheme_value a, scheme_value b,
         scheme__double_to_exact(gc, x, &exact) && exact_compare(exact, e, &c);
     SCHEME_GC_UNPROTECT(gc, e);
     if (!ok)
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     order = (scheme_order)c;
   }
   *out = swapped ? (scheme_order)-order : order;
@@ -364,25 +370,25 @@ static scheme_status exact_arith(scheme_gc *gc, arith_op op, scheme_value a,
     intmax_t x = scheme_fixnum_value(a), y = scheme_fixnum_value(b), r;
     switch (op) {
     case OP_ADD:
-      return status_of(scheme_make_integer(gc, x + y, out));
+      return scheme__number_status(scheme_make_integer(gc, x + y, out));
     case OP_SUB:
-      return status_of(scheme_make_integer(gc, x - y, out));
+      return scheme__number_status(scheme_make_integer(gc, x - y, out));
     case OP_MUL:
       if (!__builtin_mul_overflow(x, y, &r))
-        return status_of(scheme_make_integer(gc, r, out));
+        return scheme__number_status(scheme_make_integer(gc, r, out));
       break;
     case OP_DIV:
-      return status_of(scheme_make_rational(gc, a, b, out));
+      return scheme__number_status(scheme_make_rational(gc, a, b, out));
     }
   }
   bool integers = scheme_is_exact_integer(a) && scheme_is_exact_integer(b);
   if (op == OP_DIV && integers)
-    return status_of(scheme_make_rational(gc, a, b, out));
+    return scheme__number_status(scheme_make_rational(gc, a, b, out));
 
   /* a/b op c/d, written as an/ad op bn/bd. */
   bigint *t[6];
   if (!scheme__new_bigints(t, 6))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *an = t[0], *ad = t[1], *bn = t[2], *bd = t[3];
   bigint *n = t[4], *d = t[5];
   bool ok = to_ratio(a, an, ad) && to_ratio(b, bn, bd);
@@ -407,9 +413,10 @@ static scheme_status exact_arith(scheme_gc *gc, arith_op op, scheme_value a,
   if (!ok) {
     bigint_free(n);
     bigint_free(d);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
-  return status_of(scheme__make_rational_from_bigints(gc, n, d, out));
+  return scheme__number_status(
+      scheme__make_rational_from_bigints(gc, n, d, out));
 }
 
 static scheme_status real_arith(scheme_gc *gc, arith_op op, scheme_value a,
@@ -418,7 +425,7 @@ static scheme_status real_arith(scheme_gc *gc, arith_op op, scheme_value a,
     return exact_arith(gc, op, a, b, out);
   double x, y, r = 0.0;
   if (!scheme_real_to_double(a, &x) || !scheme_real_to_double(b, &y))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   switch (op) {
   case OP_ADD:
     r = x + y;
@@ -448,7 +455,7 @@ static scheme_status componentwise(scheme_gc *gc, arith_op op, scheme_value ar,
   if (s == SCHEME_OK)
     s = real_arith(gc, op, ai, bi, &t[1]);
   if (s == SCHEME_OK)
-    s = status_of(scheme_make_rectangular(gc, t[0], t[1], out));
+    s = scheme__number_status(scheme_make_rectangular(gc, t[0], t[1], out));
   SCHEME_GC_UNPROTECT(gc, t);
   SCHEME_GC_UNPROTECT(gc, bi);
   SCHEME_GC_UNPROTECT(gc, ai);
@@ -505,7 +512,7 @@ static scheme_status exact_complex_arith(scheme_gc *gc, arith_op op,
       s = real_arith(gc, OP_DIV, t[1], t[2], &t[1]);
   }
   if (s == SCHEME_OK)
-    s = status_of(scheme_make_rectangular(gc, t[0], t[1], out));
+    s = scheme__number_status(scheme_make_rectangular(gc, t[0], t[1], out));
   SCHEME_GC_UNPROTECT(gc, t);
   SCHEME_GC_UNPROTECT(gc, bi);
   SCHEME_GC_UNPROTECT(gc, br);
@@ -530,7 +537,7 @@ static scheme_status complex_arith(scheme_gc *gc, arith_op op, scheme_value a,
 
   double complex x, y;
   if (!to_complex(a, &x) || !to_complex(b, &y))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   return make_inexact_complex(gc, op == OP_MUL ? x * y : x / y, out);
 }
 
@@ -601,7 +608,7 @@ static scheme_status negate_impl(scheme_gc *gc, scheme_value z,
   if (s == SCHEME_OK)
     s = negate_impl(gc, scheme_compnum_imag(z), &t[1]);
   if (s == SCHEME_OK)
-    s = status_of(scheme_make_rectangular(gc, t[0], t[1], out));
+    s = scheme__number_status(scheme_make_rectangular(gc, t[0], t[1], out));
   SCHEME_GC_UNPROTECT(gc, t);
   SCHEME_GC_UNPROTECT(gc, z);
   return s;
@@ -751,7 +758,7 @@ static scheme_status divide_impl(scheme_gc *gc, scheme_value a, scheme_value b,
     out[1] = t[1];
   }
   SCHEME_GC_UNPROTECT(gc, t);
-  return status_of(ok);
+  return scheme__number_status(ok);
 }
 
 static scheme_status floor_divide_impl(scheme_gc *gc, scheme_value a,
@@ -794,11 +801,11 @@ static scheme_status gcd_impl(scheme_gc *gc, scheme_value a, scheme_value b,
       x = y;
       y = r;
     }
-    return status_of(scheme_make_integer(gc, (intmax_t)x, out));
+    return scheme__number_status(scheme_make_integer(gc, (intmax_t)x, out));
   }
   bigint *n[3];
   if (!scheme__new_bigints(n, 3))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *g = n[2];
   bool ok = scheme__to_bigint(a, n[0]) && scheme__to_bigint(b, n[1]) &&
             bigint_gcd(g, n[0], n[1]);
@@ -806,9 +813,9 @@ static scheme_status gcd_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   scheme__free_bigints(n, 3);
   if (!ok) {
     bigint_free(g);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
-  return status_of(scheme_make_integer_from_bigint(gc, g, out));
+  return scheme__number_status(scheme_make_integer_from_bigint(gc, g, out));
 }
 
 scheme_status scheme_gcd(scheme_gc *gc, scheme_value n1, scheme_value n2,
@@ -829,7 +836,7 @@ static scheme_status lcm_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   /* |a / gcd(a, b) * b| */
   bigint *n[4];
   if (!scheme__new_bigints(n, 4))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *r = n[3];
   bool ok = scheme__to_bigint(a, n[0]) && scheme__to_bigint(b, n[1]) &&
             bigint_gcd(n[2], n[0], n[1]) &&
@@ -839,9 +846,9 @@ static scheme_status lcm_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   scheme__free_bigints(n, 4);
   if (!ok) {
     bigint_free(r);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
-  return status_of(scheme_make_integer_from_bigint(gc, r, out));
+  return scheme__number_status(scheme_make_integer_from_bigint(gc, r, out));
 }
 
 scheme_status scheme_lcm(scheme_gc *gc, scheme_value n1, scheme_value n2,
@@ -940,7 +947,7 @@ static scheme_status round_impl(scheme_gc *gc, scheme_value x, rounding mode,
   /* x = n/d = q + r/d with 0 < r < d after flooring. */
   bigint *b[5];
   if (!scheme__new_bigints(b, 5))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *n = b[0], *d = b[1], *q = b[2], *r = b[3], *one = b[4];
   bigint_set_int(one, 1);
   bool ok = to_ratio(x, n, d) && bigint_divide_truncate(q, r, n, d);
@@ -969,9 +976,9 @@ static scheme_status round_impl(scheme_gc *gc, scheme_value x, rounding mode,
   scheme__free_bigints(b, 5);
   if (!ok) {
     bigint_free(q);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
-  return status_of(scheme_make_integer_from_bigint(gc, q, out));
+  return scheme__number_status(scheme_make_integer_from_bigint(gc, q, out));
 }
 
 static scheme_status floor_impl(scheme_gc *gc, scheme_value x,
@@ -1026,7 +1033,7 @@ static scheme_status simplest_rational(scheme_gc *gc, scheme_value lo,
 
   bigint *b[12];
   if (!scheme__new_bigints(b, 12))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *ln = b[0], *ld = b[1], *hn = b[2], *hd = b[3];
   bigint *lq = b[4], *lr = b[5], *hq = b[6], *hr = b[7];
   bigint *p0 = b[8], *p1 = b[9], *q0 = b[10], *q1 = b[11];
@@ -1078,9 +1085,10 @@ static scheme_status simplest_rational(scheme_gc *gc, scheme_value lo,
   if (!ok) {
     bigint_free(n);
     bigint_free(d);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
-  return status_of(scheme__make_rational_from_bigints(gc, n, d, out));
+  return scheme__number_status(
+      scheme__make_rational_from_bigints(gc, n, d, out));
 }
 
 static scheme_status rationalize_impl(scheme_gc *gc, scheme_value x,
@@ -1091,7 +1099,7 @@ static scheme_status rationalize_impl(scheme_gc *gc, scheme_value x,
   if (inexact) {
     double dx, dy;
     if (!scheme_real_to_double(x, &dx) || !scheme_real_to_double(y, &dy))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     if (isnan(dx) || isnan(dy))
       return make_flonum(gc, NAN, out);
     if (isinf(dy))
@@ -1132,6 +1140,45 @@ static bool is_fixnum_value(scheme_value v, intptr_t n) {
   return scheme_is_eq(v, fixnum(n));
 }
 
+/* The natural logarithm of a positive exact integer of any size. */
+static bool integer_log(const bigint *n, double *out) {
+  /* log(n) = log(n / 2^k) + k log 2, with n / 2^k in double range. */
+  size_t bits = bigint_bit_length(n);
+  size_t k = bits > 1000 ? bits - 64 : 0;
+  bigint *scale = bigint_new();
+  bool ok = scale != NULL;
+  double m = 1.0;
+  size_t limit = bigint_set_max_bits(SIZE_MAX);
+  if (ok) {
+    bigint_set_int(scale, 1);
+    ok = bigint_shift_left(scale, scale, k) &&
+         scheme__ratio_to_double(n, scale, &m);
+  }
+  bigint_set_max_bits(limit);
+  bigint_free(scale);
+  *out = log(m) + (double)k * log(2.0);
+  return ok;
+}
+
+/* The natural logarithm of the magnitude of a nonzero exact rational. */
+static bool exact_log(scheme_value z, double *out) {
+  bigint *b[2];
+  if (!scheme__new_bigints(b, 2))
+    return false;
+  bool ok = scheme_is_ratnum(z)
+                ? scheme__to_bigint(scheme_ratnum_numerator(z), b[0]) &&
+                      scheme__to_bigint(scheme_ratnum_denominator(z), b[1])
+                : scheme__to_bigint(z, b[0]);
+  if (!scheme_is_ratnum(z))
+    bigint_set_int(b[1], 1);
+  double ln = 0.0, ld = 0.0;
+  ok = ok && bigint_abs(b[0], b[0]) && integer_log(b[0], &ln) &&
+       integer_log(b[1], &ld);
+  scheme__free_bigints(b, 2);
+  *out = ln - ld;
+  return ok;
+}
+
 static scheme_status elementary(scheme_gc *gc, elementary_fn fn, scheme_value z,
                                 scheme_value *out) {
   if (!scheme_is_number(z))
@@ -1150,7 +1197,15 @@ static scheme_status elementary(scheme_gc *gc, elementary_fn fn, scheme_value z,
   if (!scheme_is_compnum(z)) {
     double x;
     if (!scheme_real_to_double(z, &x))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
+    /* An exact number beyond the range of doubles keeps its logarithm. */
+    if (fn == FN_LOG && scheme_is_exact(z) && (isinf(x) || x == 0.0)) {
+      double l;
+      if (!exact_log(z, &l))
+        return scheme__number_status(false);
+      return x < 0.0 ? make_inexact_complex(gc, CMPLX(l, acos(-1.0)), out)
+                     : make_flonum(gc, l, out);
+    }
     /* Arguments outside the real domain continue as complex. */
     if (fn == FN_LOG && x < 0.0)
       return make_inexact_complex(gc, clog(CMPLX(x, 0.0)), out);
@@ -1192,7 +1247,7 @@ static scheme_status elementary(scheme_gc *gc, elementary_fn fn, scheme_value z,
 
   double complex c;
   if (!to_complex(z, &c))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   switch (fn) {
   case FN_EXP:
     c = cexp(c);
@@ -1249,11 +1304,11 @@ static scheme_status log_base_impl(scheme_gc *gc, scheme_value z,
   if (scheme_is_real(z) && scheme_is_real(base)) {
     double x, b;
     if (!scheme_real_to_double(z, &x) || !scheme_real_to_double(base, &b))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     /* Dedicated functions are exact for powers of their base. */
-    if (x >= 0.0 && b == 2.0)
+    if (x >= 0.0 && isfinite(x) && b == 2.0)
       return make_flonum(gc, log2(x), out);
-    if (x >= 0.0 && b == 10.0)
+    if (x >= 0.0 && isfinite(x) && b == 10.0)
       return make_flonum(gc, log10(x), out);
   }
   scheme_value t[2] = {z, base};
@@ -1278,7 +1333,7 @@ static scheme_status atan2_impl(scheme_gc *gc, scheme_value y, scheme_value x,
     return SCHEME_ERROR_WRONG_TYPE;
   double dy, dx;
   if (!scheme_real_to_double(y, &dy) || !scheme_real_to_double(x, &dx))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   return make_flonum(gc, atan2(dy, dx), out);
 }
 
@@ -1301,8 +1356,18 @@ static bool integer_root(const bigint *a, bigint *root, bigint *scratch,
  * integer root of about 64 bits. If that root is inexact, adding half a
  * unit keeps it between the same neighbors and settles ties.
  */
+static bool scaled_sqrt(const bigint *n, const bigint *d, double *out);
+
 static bool sqrt_ratio_to_double(const bigint *n, const bigint *d,
                                  double *out) {
+  /* The scaled operands are temporary, and may exceed the size limit. */
+  size_t limit = bigint_set_max_bits(SIZE_MAX);
+  bool ok = scaled_sqrt(n, d, out);
+  bigint_set_max_bits(limit);
+  return ok;
+}
+
+static bool scaled_sqrt(const bigint *n, const bigint *d, double *out) {
   long shift = 128 - ((long)bigint_bit_length(n) - (long)bigint_bit_length(d));
   if (shift % 2 != 0)
     shift++;
@@ -1342,7 +1407,7 @@ static scheme_status exact_sqrt(scheme_gc *gc, scheme_value x,
                                 scheme_value *out) {
   bigint *b[5];
   if (!scheme__new_bigints(b, 5))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *n = b[0], *d = b[1], *rn = b[2], *rd = b[3];
   bool exact_n = false, exact_d = false;
   bool ok = to_ratio(x, n, d) && bigint_abs(n, n) &&
@@ -1351,13 +1416,14 @@ static scheme_status exact_sqrt(scheme_gc *gc, scheme_value x,
   if (ok && exact_n && exact_d) {
     b[2] = b[3] = NULL;
     scheme__free_bigints(b, 5);
-    return status_of(scheme__make_rational_from_bigints(gc, rn, rd, out));
+    return scheme__number_status(
+        scheme__make_rational_from_bigints(gc, rn, rd, out));
   }
   double r = 0.0;
   ok = ok && sqrt_ratio_to_double(n, d, &r);
   scheme__free_bigints(b, 5);
   if (!ok)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   return make_flonum(gc, r, out);
 }
 
@@ -1368,7 +1434,7 @@ static scheme_status sqrt_impl(scheme_gc *gc, scheme_value z,
   if (scheme_is_compnum(z)) {
     double complex c;
     if (!to_complex(z, &c))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     c = csqrt(c);
     /* On the branch cut, the root with the nonnegative imaginary part. */
     if (creal(c) == 0.0)
@@ -1390,7 +1456,8 @@ static scheme_status sqrt_impl(scheme_gc *gc, scheme_value z,
   }
   if (s == SCHEME_OK) {
     if (negative)
-      s = status_of(scheme_make_rectangular(gc, fixnum(0), root, out));
+      s = scheme__number_status(
+          scheme_make_rectangular(gc, fixnum(0), root, out));
     else
       *out = root;
   }
@@ -1412,7 +1479,7 @@ static scheme_status exact_integer_sqrt_impl(scheme_gc *gc, scheme_value k,
     return SCHEME_ERROR_OUT_OF_RANGE;
   bigint *b[3];
   if (!scheme__new_bigints(b, 3))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bigint *n = b[0], *root = b[1], *rest = b[2];
   bool ok = scheme__to_bigint(k, n) && bigint_sqrt(root, n) &&
             bigint_mul(rest, root, root) && bigint_sub(rest, n, rest);
@@ -1421,7 +1488,7 @@ static scheme_status exact_integer_sqrt_impl(scheme_gc *gc, scheme_value k,
   if (!ok) {
     bigint_free(root);
     bigint_free(rest);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
   scheme_value t[2] = {fixnum(0), fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
@@ -1435,7 +1502,7 @@ static scheme_status exact_integer_sqrt_impl(scheme_gc *gc, scheme_value k,
     out[1] = t[1];
   }
   SCHEME_GC_UNPROTECT(gc, t);
-  return status_of(ok);
+  return scheme__number_status(ok);
 }
 
 scheme_status scheme_exact_integer_sqrt(scheme_gc *gc, scheme_value k,
@@ -1467,7 +1534,7 @@ static scheme_status exact_power(scheme_gc *gc, scheme_value a, scheme_value b,
       return SCHEME_ERROR_RESTRICTION;
     bigint *t[2];
     if (!scheme__new_bigints(t, 2))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     bigint *n = t[0], *d = t[1];
     if (negative) {
       n = t[1];
@@ -1477,9 +1544,10 @@ static scheme_status exact_power(scheme_gc *gc, scheme_value a, scheme_value b,
     if (!to_ratio(a, t[0], t[1]) || !bigint_pow(t[0], t[0], (int)e) ||
         !bigint_pow(t[1], t[1], (int)e) || !scheme__reduce(n, d)) {
       scheme__free_bigints(t, 2);
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     }
-    return status_of(scheme__make_rational_from_bigints(gc, n, d, out));
+    return scheme__number_status(
+        scheme__make_rational_from_bigints(gc, n, d, out));
   }
 
   /* Square and multiply; t[0] is the result, t[1] the current square. */
@@ -1516,6 +1584,9 @@ static scheme_status expt_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   if (scheme_is_exact(a) && scheme_is_exact_integer(b))
     return exact_power(gc, a, b, out);
 
+  /* Any number to an inexact zero power is 1.0. */
+  if (scheme_is_zero(b))
+    return make_flonum(gc, 1.0, out);
   if (scheme_is_zero(a)) {
     scheme_value re = scheme_real_part(b);
     if (scheme_is_flonum(re) && isnan(scheme_flonum_value(re)))
@@ -1534,7 +1605,7 @@ static scheme_status expt_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   if (!scheme_is_compnum(a) && !scheme_is_compnum(b)) {
     double x, y;
     if (!scheme_real_to_double(a, &x) || !scheme_real_to_double(b, &y))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     /* Negative bases with fractional exponents have complex powers. */
     if (x >= 0.0 || isnan(x) || floor(y) == y || isinf(y))
       return make_flonum(gc, pow(x, y), out);
@@ -1542,7 +1613,7 @@ static scheme_status expt_impl(scheme_gc *gc, scheme_value a, scheme_value b,
   }
   double complex x, y;
   if (!to_complex(a, &x) || !to_complex(b, &y))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   return make_inexact_complex(gc, cpow(x, y), out);
 }
 
@@ -1562,7 +1633,7 @@ static scheme_status make_polar_impl(scheme_gc *gc, scheme_value magnitude,
   double m, a;
   if (!scheme_real_to_double(magnitude, &m) ||
       !scheme_real_to_double(angle, &a))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   return make_inexact_complex(gc, CMPLX(m * cos(a), m * sin(a)), out);
 }
 
@@ -1616,7 +1687,7 @@ static scheme_status angle_impl(scheme_gc *gc, scheme_value z,
   }
   double complex c;
   if (!to_complex(z, &c))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   return make_flonum(gc, carg(c), out);
 }
 

@@ -12,8 +12,23 @@
 
 typedef struct idmap idmap;
 
+/** Accounts for the memory of maps, such as toward a limit. */
+typedef struct {
+  /** Whether bytes more may be taken. */
+  bool (*take)(void *context, size_t bytes);
+  /** Gives back bytes taken before. */
+  void (*give)(void *context, size_t bytes);
+  void *context;
+} idmap_counter;
+
 /** Returns NULL on allocation failure. */
 idmap *idmap_new(void);
+
+/**
+ * Like idmap_new(), but asks counter before taking memory, and fails if it
+ * refuses. The counter must outlive the map.
+ */
+idmap *idmap_new_counted(const idmap_counter *counter);
 
 /** Accepts NULL. */
 void idmap_free(idmap *map);

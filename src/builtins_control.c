@@ -9,20 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
-static scheme_status out_of_memory_unless(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
-
-PRIMITIVE(p_procedure_p) {
+SCHEME__PRIMITIVE(p_procedure_p) {
   *result = scheme_make_boolean(scheme_is_procedure(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_apply) {
+SCHEME__PRIMITIVE(p_apply) {
   size_t n;
   scheme_status s = scheme__expect(vm, scheme_is_procedure(args[0]), 0);
   if (s == SCHEME_OK)
@@ -33,7 +25,7 @@ PRIMITIVE(p_apply) {
 }
 
 /* (%arity-accepts? proc n): whether proc can be called with n arguments. */
-PRIMITIVE(p_arity_accepts_p) {
+SCHEME__PRIMITIVE(p_arity_accepts_p) {
   size_t n;
   scheme_status s = scheme__expect(vm, scheme_is_procedure(args[0]), 0);
   if (s == SCHEME_OK)
@@ -53,13 +45,13 @@ PRIMITIVE(p_arity_accepts_p) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_values) {
-  return out_of_memory_unless(
+SCHEME__PRIMITIVE(p_values) {
+  return scheme__out_of_memory_unless(
       scheme__make_values(scheme__vm_gc(vm), args, argc, result));
 }
 
 /* Calls a procedure with the values of a result as its arguments. */
-PRIMITIVE(p_apply_values) {
+SCHEME__PRIMITIVE(p_apply_values) {
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value list = scheme_empty_list();
   bool ok = true;
@@ -77,7 +69,7 @@ PRIMITIVE(p_apply_values) {
   return scheme__vm_tail_call(vm, args[0], 0, 0, list);
 }
 
-PRIMITIVE(p_call_cc) {
+SCHEME__PRIMITIVE(p_call_cc) {
   scheme_status s = scheme__expect(vm, scheme_is_procedure(args[0]), 0);
   scheme_value k, list;
   if (s == SCHEME_OK)
@@ -92,39 +84,39 @@ static bool is_continuation(scheme_value v) {
   return scheme__has_type(v, SCHEME_TYPE_CONTINUATION);
 }
 
-PRIMITIVE(p_resume) {
+SCHEME__PRIMITIVE(p_resume) {
   scheme_status s = scheme__expect(vm, is_continuation(args[0]), 0);
   return s != SCHEME_OK ? s : scheme__vm_resume(vm, args[0], args[1]);
 }
 
-PRIMITIVE(p_continuation_winders) {
+SCHEME__PRIMITIVE(p_continuation_winders) {
   scheme_status s = scheme__expect(vm, is_continuation(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme__continuation_of(args[0])->winders;
   return s;
 }
 
-PRIMITIVE(p_winders) {
+SCHEME__PRIMITIVE(p_winders) {
   *result = scheme__vm_get(vm, SCHEME__VM_WINDERS);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_set_winders) {
+SCHEME__PRIMITIVE(p_set_winders) {
   scheme__vm_set(vm, SCHEME__VM_WINDERS, args[0]);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_handlers) {
+SCHEME__PRIMITIVE(p_handlers) {
   *result = scheme__vm_get(vm, SCHEME__VM_HANDLERS);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_set_handlers) {
+SCHEME__PRIMITIVE(p_set_handlers) {
   scheme__vm_set(vm, SCHEME__VM_HANDLERS, args[0]);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_uncaught) {
+SCHEME__PRIMITIVE(p_uncaught) {
   scheme__vm_stop(vm, args[0]);
   return SCHEME_OK;
 }
@@ -143,26 +135,26 @@ static scheme_status raise_error(scheme_vm *vm, scheme_value message,
   return ok ? scheme__vm_raise(vm, obj) : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
-PRIMITIVE(p_error) {
+SCHEME__PRIMITIVE(p_error) {
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   return s != SCHEME_OK
              ? s
              : raise_error(vm, args[0], args, 1, argc, scheme__vm_position(vm));
 }
 
-PRIMITIVE(p_error_object_p) {
+SCHEME__PRIMITIVE(p_error_object_p) {
   *result = scheme_make_boolean(scheme_is_error_object(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_error_object_message) {
+SCHEME__PRIMITIVE(p_error_object_message) {
   scheme_status s = scheme__expect(vm, scheme_is_error_object(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_error_object_message(args[0]);
   return s;
 }
 
-PRIMITIVE(p_error_object_irritants) {
+SCHEME__PRIMITIVE(p_error_object_irritants) {
   scheme_status s = scheme__expect(vm, scheme_is_error_object(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_error_object_irritants(args[0]);
@@ -173,19 +165,19 @@ static bool is_error_of_kind(scheme_value v, scheme_error_kind kind) {
   return scheme_is_error_object(v) && scheme_error_object_kind(v) == kind;
 }
 
-PRIMITIVE(p_read_error_p) {
+SCHEME__PRIMITIVE(p_read_error_p) {
   *result =
       scheme_make_boolean(is_error_of_kind(args[0], SCHEME_ERROR_KIND_READ));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_file_error_p) {
+SCHEME__PRIMITIVE(p_file_error_p) {
   *result =
       scheme_make_boolean(is_error_of_kind(args[0], SCHEME_ERROR_KIND_FILE));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_eval) {
+SCHEME__PRIMITIVE(p_eval) {
   scheme_value env = argc > 1 ? args[1] : scheme_vm_environment(vm);
   scheme_status s = scheme__expect(vm, scheme_is_environment(env), 1);
   if (s != SCHEME_OK)
@@ -214,7 +206,7 @@ PRIMITIVE(p_eval) {
  * port and compiles it in env, giving a procedure without parameters that
  * evaluates it, or the end-of-file object.
  */
-PRIMITIVE(p_compile_next) {
+SCHEME__PRIMITIVE(p_compile_next) {
   scheme_status s = scheme__expect(
       vm, scheme_is_input_port(args[0]) && scheme_is_textual_port(args[0]), 0);
   if (s == SCHEME_OK)
@@ -242,8 +234,8 @@ PRIMITIVE(p_compile_next) {
   s = ok ? scheme_read(gc, args[0], map, &form, &read_error)
          : SCHEME_ERROR_OUT_OF_MEMORY;
   if (s == SCHEME_ERROR_READ) {
-    s = scheme__vm_fail(vm, s, "%u:%u: %s", (unsigned)read_error.position.line,
-                        (unsigned)read_error.position.column,
+    s = scheme__vm_fail(vm, s, "%zu:%zu: %s", read_error.position.line,
+                        read_error.position.column,
                         scheme_read_error_message(&read_error));
   } else if (s == SCHEME_OK && scheme_is_eof(form)) {
     *result = form;
@@ -264,7 +256,7 @@ PRIMITIVE(p_compile_next) {
 }
 
 /* An empty environment that the standard one stands behind. */
-PRIMITIVE(p_make_environment) {
+SCHEME__PRIMITIVE(p_make_environment) {
   scheme_value env = scheme_vm_environment(vm);
   scheme_value system = scheme__environment_of(env)->system;
   if (scheme_is_false(system))
@@ -277,7 +269,7 @@ PRIMITIVE(p_make_environment) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_interaction_environment) {
+SCHEME__PRIMITIVE(p_interaction_environment) {
   *result = scheme_vm_environment(vm);
   return SCHEME_OK;
 }

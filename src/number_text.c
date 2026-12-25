@@ -2,6 +2,7 @@
 
 #include "arith.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,16 +13,14 @@
 /* Exponents are read up to this magnitude, which keeps the sums small. */
 #define EXPONENT_SATURATION 1000000000L
 
-static scheme_status status_of(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
-
 static bool is_valid_radix(int radix) {
   return radix == 2 || radix == 8 || radix == 10 || radix == 16;
 }
 
 /* Sets r to 10^e for e >= 0. */
 static bool set_power_of_ten(bigint *r, long e) {
+  if (e > INT_MAX)
+    return false;
   bigint_set_int(r, 10);
   return bigint_pow(r, r, (int)e);
 }
@@ -259,21 +258,21 @@ static scheme_status to_ascii_impl(scheme_value z, int radix, text *t) {
   if (radix != 10 && !scheme_is_exact(z))
     return SCHEME_ERROR_RESTRICTION;
   if (!scheme_is_compnum(z))
-    return status_of(append_real(t, z, radix));
+    return scheme__number_status(append_real(t, z, radix));
 
   if (!append_real(t, scheme_compnum_real(z), radix))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   size_t start = t->len;
   if (!append_real(t, scheme_compnum_imag(z), radix))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   if (t->data[start] != '-' && t->data[start] != '+') {
     if (!reserve(t, 1))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
+      return scheme__number_status(false);
     memmove(t->data + start + 1, t->data + start, t->len - start + 1);
     t->data[start] = '+';
     t->len++;
   }
-  return status_of(append_char(t, 'i'));
+  return scheme__number_status(append_char(t, 'i'));
 }
 
 scheme_status scheme_number_to_ascii(scheme_gc *gc, scheme_value z, int radix,
@@ -350,15 +349,17 @@ static scheme_status make_ratio(parser *p, bigint *n, bigint *d, bool negative,
     bigint_free(n);
     bigint_free(d);
     if (!ok)
-      return SCHEME_ERROR_OUT_OF_MEMORY;
-    return status_of(scheme_make_flonum(p->gc, negative ? -x : x, out));
+      return scheme__number_status(false);
+    return scheme__number_status(
+        scheme_make_flonum(p->gc, negative ? -x : x, out));
   }
   if ((negative && !bigint_neg(n, n)) || !scheme__reduce(n, d)) {
     bigint_free(n);
     bigint_free(d);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
-  return status_of(scheme__make_rational_from_bigints(p->gc, n, d, out));
+  return scheme__number_status(
+      scheme__make_rational_from_bigints(p->gc, n, d, out));
 }
 
 /* An integer, or a fraction if den_len is not zero. */
@@ -374,7 +375,7 @@ static scheme_status make_fraction(parser *p, size_t num, size_t num_len,
   }
   bigint *b[2];
   if (!scheme__new_bigints(b, 2))
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   bool ok = bigint_from_ascii(b[0], chars(p, num), num_len, p->radix);
   if (den_len == 0)
     bigint_set_int(b[1], 1);
@@ -382,7 +383,7 @@ static scheme_status make_fraction(parser *p, size_t num, size_t num_len,
     ok = ok && bigint_from_ascii(b[1], chars(p, den), den_len, p->radix);
   if (!ok) {
     scheme__free_bigints(b, 2);
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   }
   if (bigint_sign(b[1]) == 0) {
     scheme__free_bigints(b, 2);
@@ -400,14 +401,18 @@ static scheme_status make_decimal(parser *p, size_t whole, size_t whole_len,
   size_t total = whole_len + fraction_len;
   char *digits = malloc(total);
   if (digits == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+    return scheme__number_status(false);
   memcpy(digits, chars(p, whole), whole_len);
   memcpy(digits + whole_len, chars(p, fraction), fraction_len);
   size_t lead = 0;
   while (lead < total && digits[lead] == '0')
     lead++;
   size_t significant = total - lead;
-  long e = exponent - (long)fraction_len;
+  /* Saturated, so that the sums below fit in a long of 32 bits. */
+  long digits_count = significant > EXPONENT_SATURATION ? EXPONENT_SATURATION
+                                                        : (long)significant;
+  long e = exponent - (fraction_len > EXPONENT_SATURATION ? EXPONENT_SATURATION
+                                                          : (long)fraction_len);
   bool exact = p->exactness == 'e';
 
   scheme_status s = SCHEME_OK;
@@ -416,16 +421,16 @@ static scheme_status make_decimal(parser *p, size_t whole, size_t whole_len,
     special = 0.0;
   else if (exact && labs(e) > EXACT_EXPONENT_LIMIT && !p->dry)
     s = SCHEME_ERROR_RESTRICTION;
-  else if (!exact && e + (long)significant > 310)
+  else if (!exact && e + digits_count > 310)
     special = HUGE_VAL;
-  else if (!exact && e + (long)significant < -400)
+  else if (!exact && e + digits_count < -400)
     special = 0.0;
 
   if (s == SCHEME_OK && special >= 0.0) {
     if (exact)
       *out = scheme_make_fixnum(0);
     else
-      s = status_of(
+      s = scheme__number_status(
           scheme_make_flonum(p->gc, negative ? -special : special, out));
   } else if (s == SCHEME_OK && p->dry) {
     *out = scheme_make_fixnum(0);
@@ -443,7 +448,7 @@ static scheme_status make_decimal(parser *p, size_t whole, size_t whole_len,
       s = make_ratio(p, b[0], b[1], negative, !exact, out);
     } else {
       scheme__free_bigints(b, 2);
-      s = SCHEME_ERROR_OUT_OF_MEMORY;
+      s = scheme__number_status(false);
     }
   }
   free(digits);
@@ -528,7 +533,8 @@ static scheme_status parse_real(parser *p, scheme_value *out) {
       return SCHEME_OK;
     p->pos = i + 1 + j;
     double x = f == 0 ? HUGE_VAL : NAN;
-    return status_of(scheme_make_flonum(p->gc, negative ? -x : x, out));
+    return scheme__number_status(
+        scheme_make_flonum(p->gc, negative ? -x : x, out));
   }
   p->pos = i + 1;
   scheme_status s = parse_ureal(p, negative, out);
@@ -540,7 +546,8 @@ static scheme_status parse_real(parser *p, scheme_value *out) {
 /* The imaginary unit of +i and -i, with the requested exactness. */
 static scheme_status unit(parser *p, bool negative, scheme_value *out) {
   if (p->exactness == 'i')
-    return status_of(scheme_make_flonum(p->gc, negative ? -1.0 : 1.0, out));
+    return scheme__number_status(
+        scheme_make_flonum(p->gc, negative ? -1.0 : 1.0, out));
   *out = scheme_make_fixnum(negative ? -1 : 1);
   return SCHEME_OK;
 }
@@ -558,7 +565,7 @@ static scheme_status parse_complex(parser *p, scheme_value *out) {
   if (signed_start && start + 2 == p->len && at(p, start + 1, 'i')) {
     s = unit(p, at(p, start, '-'), &t[1]);
     if (s == SCHEME_OK)
-      s = status_of(
+      s = scheme__number_status(
           scheme_make_rectangular(p->gc, scheme_make_fixnum(0), t[1], out));
   } else if ((s = parse_real(p, &t[0])) != SCHEME_OK || is_false(t[0])) {
     /* Not a number. */
@@ -579,9 +586,10 @@ static scheme_status parse_complex(parser *p, scheme_value *out) {
     }
     if (s == SCHEME_OK && !is_false(t[1]) && at(p, p->pos, 'i') &&
         p->pos + 1 == p->len)
-      s = status_of(scheme_make_rectangular(p->gc, t[0], t[1], out));
+      s = scheme__number_status(
+          scheme_make_rectangular(p->gc, t[0], t[1], out));
   } else if (signed_start && at(p, p->pos, 'i') && p->pos + 1 == p->len) {
-    s = status_of(
+    s = scheme__number_status(
         scheme_make_rectangular(p->gc, scheme_make_fixnum(0), t[0], out));
   }
   SCHEME_GC_UNPROTECT(p->gc, t);

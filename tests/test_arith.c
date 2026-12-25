@@ -74,6 +74,8 @@ static const char *status_name(scheme_status s) {
     return "timeout";
   case SCHEME_ERROR_INTERRUPTED:
     return "interrupted";
+  case SCHEME_ERROR_OUTPUT_LIMIT:
+    return "output limit";
   case SCHEME_EXIT:
     return "exit";
   }

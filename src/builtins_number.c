@@ -8,10 +8,6 @@
 
 #include <stdlib.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
 typedef scheme_status binary_fn(scheme_gc *, scheme_value, scheme_value,
                                 scheme_value *);
 typedef scheme_status unary_fn(scheme_gc *, scheme_value, scheme_value *);
@@ -42,19 +38,19 @@ static scheme_status fold(scheme_vm *vm, const scheme_value *args, size_t argc,
 }
 
 /* Folding from the first argument keeps the sign of (+ -0.0 -0.0). */
-PRIMITIVE(p_add) {
+SCHEME__PRIMITIVE(p_add) {
   return fold(vm, args, argc, argc > 0 ? 1 : 0,
               argc > 0 ? args[0] : scheme_make_fixnum(0), scheme_add,
               scheme_is_number, result);
 }
 
-PRIMITIVE(p_multiply) {
+SCHEME__PRIMITIVE(p_multiply) {
   return fold(vm, args, argc, argc > 0 ? 1 : 0,
               argc > 0 ? args[0] : scheme_make_fixnum(1), scheme_multiply,
               scheme_is_number, result);
 }
 
-PRIMITIVE(p_subtract) {
+SCHEME__PRIMITIVE(p_subtract) {
   if (argc == 1) {
     scheme_status s = scheme__expect(vm, scheme_is_number(args[0]), 0);
     return s != SCHEME_OK ? s
@@ -64,7 +60,7 @@ PRIMITIVE(p_subtract) {
               result);
 }
 
-PRIMITIVE(p_divide) {
+SCHEME__PRIMITIVE(p_divide) {
   if (argc == 1)
     return fold(vm, args, argc, 0, scheme_make_fixnum(1), scheme_divide,
                 scheme_is_number, result);
@@ -90,7 +86,7 @@ static scheme_status compare_chain(scheme_vm *vm, scheme_value *args,
 
 enum { LESS = 1, EQUAL = 2, GREATER = 4 };
 
-PRIMITIVE(p_number_eq) {
+SCHEME__PRIMITIVE(p_number_eq) {
   scheme_status s = expect_all(vm, args, argc, scheme_is_number);
   bool holds = true;
   for (size_t k = 0; k + 1 < argc && s == SCHEME_OK; k++) {
@@ -103,37 +99,35 @@ PRIMITIVE(p_number_eq) {
   return s;
 }
 
-PRIMITIVE(p_less) { return compare_chain(vm, args, argc, LESS, result); }
+SCHEME__PRIMITIVE(p_less) {
+  return compare_chain(vm, args, argc, LESS, result);
+}
 
-PRIMITIVE(p_greater) { return compare_chain(vm, args, argc, GREATER, result); }
+SCHEME__PRIMITIVE(p_greater) {
+  return compare_chain(vm, args, argc, GREATER, result);
+}
 
-PRIMITIVE(p_less_equal) {
+SCHEME__PRIMITIVE(p_less_equal) {
   return compare_chain(vm, args, argc, LESS | EQUAL, result);
 }
 
-PRIMITIVE(p_greater_equal) {
+SCHEME__PRIMITIVE(p_greater_equal) {
   return compare_chain(vm, args, argc, GREATER | EQUAL, result);
 }
 
-PRIMITIVE(p_max) {
+SCHEME__PRIMITIVE(p_max) {
   return fold(vm, args, argc, 1, args[0], scheme_max, scheme_is_real, result);
 }
 
-PRIMITIVE(p_min) {
+SCHEME__PRIMITIVE(p_min) {
   return fold(vm, args, argc, 1, args[0], scheme_min, scheme_is_real, result);
 }
 
-#define PREDICATE(name, test)                                                  \
-  PRIMITIVE(name) {                                                            \
-    *result = scheme_make_boolean(test(args[0]));                              \
-    return SCHEME_OK;                                                          \
-  }
-
-PREDICATE(p_number_p, scheme_is_number)
-PREDICATE(p_real_p, scheme_is_real)
-PREDICATE(p_rational_p, scheme_is_rational)
-PREDICATE(p_integer_p, scheme_is_integer)
-PREDICATE(p_exact_integer_p, scheme_is_exact_integer)
+SCHEME__PREDICATE(p_number_p, scheme_is_number)
+SCHEME__PREDICATE(p_real_p, scheme_is_real)
+SCHEME__PREDICATE(p_rational_p, scheme_is_rational)
+SCHEME__PREDICATE(p_integer_p, scheme_is_integer)
+SCHEME__PREDICATE(p_exact_integer_p, scheme_is_exact_integer)
 
 /* A predicate on numbers, or on reals if real is set. */
 static scheme_status number_test(scheme_vm *vm, scheme_value *args, bool real,
@@ -147,7 +141,7 @@ static scheme_status number_test(scheme_vm *vm, scheme_value *args, bool real,
 }
 
 #define NUMBER_TEST(name, real, test)                                          \
-  PRIMITIVE(name) { return number_test(vm, args, real, test, result); }
+  SCHEME__PRIMITIVE(name) { return number_test(vm, args, real, test, result); }
 
 static bool is_inexact(scheme_value z) { return !scheme_is_exact(z); }
 
@@ -169,15 +163,21 @@ static scheme_status integer_test(scheme_vm *vm, scheme_value *args,
   return s;
 }
 
-PRIMITIVE(p_odd_p) { return integer_test(vm, args, scheme_is_odd, result); }
+SCHEME__PRIMITIVE(p_odd_p) {
+  return integer_test(vm, args, scheme_is_odd, result);
+}
 
-PRIMITIVE(p_even_p) { return integer_test(vm, args, scheme_is_even, result); }
+SCHEME__PRIMITIVE(p_even_p) {
+  return integer_test(vm, args, scheme_is_even, result);
+}
 
 #define UNARY(name, fn)                                                        \
-  PRIMITIVE(name) { return fn(scheme__vm_gc(vm), args[0], result); }
+  SCHEME__PRIMITIVE(name) { return fn(scheme__vm_gc(vm), args[0], result); }
 
 #define BINARY(name, fn)                                                       \
-  PRIMITIVE(name) { return fn(scheme__vm_gc(vm), args[0], args[1], result); }
+  SCHEME__PRIMITIVE(name) {                                                    \
+    return fn(scheme__vm_gc(vm), args[0], args[1], result);                    \
+  }
 
 UNARY(p_abs, scheme_abs)
 UNARY(p_numerator, scheme_numerator)
@@ -202,13 +202,13 @@ BINARY(p_rationalize, scheme_rationalize)
 BINARY(p_expt, scheme_expt)
 BINARY(p_make_polar, scheme_make_polar)
 
-PRIMITIVE(p_log) {
+SCHEME__PRIMITIVE(p_log) {
   if (argc == 2)
     return scheme_log_base(scheme__vm_gc(vm), args[0], args[1], result);
   return scheme_log(scheme__vm_gc(vm), args[0], result);
 }
 
-PRIMITIVE(p_atan) {
+SCHEME__PRIMITIVE(p_atan) {
   if (argc == 2)
     return scheme_atan2(scheme__vm_gc(vm), args[0], args[1], result);
   return scheme_atan(scheme__vm_gc(vm), args[0], result);
@@ -238,41 +238,41 @@ static scheme_status divide(scheme_vm *vm, scheme_value *args, divide_fn *fn,
   return s;
 }
 
-PRIMITIVE(p_floor_divide) {
+SCHEME__PRIMITIVE(p_floor_divide) {
   return divide(vm, args, scheme_floor_divide, true, true, result);
 }
 
-PRIMITIVE(p_floor_quotient) {
+SCHEME__PRIMITIVE(p_floor_quotient) {
   return divide(vm, args, scheme_floor_divide, true, false, result);
 }
 
-PRIMITIVE(p_floor_remainder) {
+SCHEME__PRIMITIVE(p_floor_remainder) {
   return divide(vm, args, scheme_floor_divide, false, true, result);
 }
 
-PRIMITIVE(p_truncate_divide) {
+SCHEME__PRIMITIVE(p_truncate_divide) {
   return divide(vm, args, scheme_truncate_divide, true, true, result);
 }
 
-PRIMITIVE(p_truncate_quotient) {
+SCHEME__PRIMITIVE(p_truncate_quotient) {
   return divide(vm, args, scheme_truncate_divide, true, false, result);
 }
 
-PRIMITIVE(p_truncate_remainder) {
+SCHEME__PRIMITIVE(p_truncate_remainder) {
   return divide(vm, args, scheme_truncate_divide, false, true, result);
 }
 
-PRIMITIVE(p_gcd) {
+SCHEME__PRIMITIVE(p_gcd) {
   return fold(vm, args, argc, 0, scheme_make_fixnum(0), scheme_gcd,
               scheme_is_integer, result);
 }
 
-PRIMITIVE(p_lcm) {
+SCHEME__PRIMITIVE(p_lcm) {
   return fold(vm, args, argc, 0, scheme_make_fixnum(1), scheme_lcm,
               scheme_is_integer, result);
 }
 
-PRIMITIVE(p_exact_integer_sqrt) {
+SCHEME__PRIMITIVE(p_exact_integer_sqrt) {
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value out[2] = {scheme_false(), scheme_false()};
   SCHEME_GC_PROTECT_ARRAY(gc, out);
@@ -283,7 +283,7 @@ PRIMITIVE(p_exact_integer_sqrt) {
   return s;
 }
 
-PRIMITIVE(p_make_rectangular) {
+SCHEME__PRIMITIVE(p_make_rectangular) {
   scheme_status s = expect_all(vm, args, 2, scheme_is_real);
   if (s == SCHEME_OK &&
       !scheme_make_rectangular(scheme__vm_gc(vm), args[0], args[1], result))
@@ -291,14 +291,14 @@ PRIMITIVE(p_make_rectangular) {
   return s;
 }
 
-PRIMITIVE(p_real_part) {
+SCHEME__PRIMITIVE(p_real_part) {
   scheme_status s = scheme__expect(vm, scheme_is_number(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_real_part(args[0]);
   return s;
 }
 
-PRIMITIVE(p_imag_part) {
+SCHEME__PRIMITIVE(p_imag_part) {
   scheme_status s = scheme__expect(vm, scheme_is_number(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_imag_part(args[0]);
@@ -320,7 +320,7 @@ static scheme_status radix_of(scheme_vm *vm, scheme_value *args, size_t argc,
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_number_to_string) {
+SCHEME__PRIMITIVE(p_number_to_string) {
   int radix;
   scheme_status s = scheme__expect(vm, scheme_is_number(args[0]), 0);
   if (s == SCHEME_OK)
@@ -339,7 +339,7 @@ PRIMITIVE(p_number_to_string) {
   return s;
 }
 
-PRIMITIVE(p_string_to_number) {
+SCHEME__PRIMITIVE(p_string_to_number) {
   int radix;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)

@@ -68,7 +68,10 @@ size_t scheme_vm_value_count(scheme_value result);
 /** Value k of a result; k must be less than its count. */
 scheme_value scheme_vm_value(scheme_value result, size_t k);
 
-/** Limits the stack to the given number of slots, to test overflow. */
+/**
+ * Limits the stack to the given number of slots; deeper calls raise a
+ * stack overflow error.
+ */
 void scheme__vm_set_stack_limit(scheme_vm *vm, size_t slots);
 
 /**

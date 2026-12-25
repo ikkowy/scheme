@@ -2,8 +2,7 @@
  * Compiler from expressions and definitions to bytecode.
  *
  * Compilation works without recursion, so nesting depth is limited only by
- * memory. For now the syntax consists of the primitive expression types and
- * define and begin.
+ * memory.
  */
 
 #ifndef SCHEME_COMPILER_H

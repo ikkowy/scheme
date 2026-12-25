@@ -1,9 +1,10 @@
 /*
  * Arbitrary-precision integers.
  *
- * Functions that return bool report false only if memory is exhausted; the
- * result operand then holds an unspecified but valid value. A result
- * operand may be the same object as an argument.
+ * Functions that return bool report false if memory is exhausted or the
+ * result would exceed the limit of bigint_set_max_bits(); the result operand
+ * then holds an unspecified but valid value. A result operand may be the
+ * same object as an argument.
  */
 
 #ifndef BIGINT_H
@@ -15,16 +16,22 @@
 
 typedef struct bigint bigint;
 
-/** Creates a bigint with the value 0. @return NULL if memory is exhausted. */
 /**
  * Limits the results of arithmetic on the calling thread to bits bits; an
- * operation whose result could be larger fails as if memory were exhausted.
- * SIZE_MAX means no limit, the default.
+ * operation whose result could be larger fails. SIZE_MAX means no limit,
+ * the default.
  *
  * @return the previous limit.
  */
 size_t bigint_set_max_bits(size_t bits);
 
+/**
+ * Whether an operation on the calling thread failed for the limit since
+ * the last call, rather than for memory.
+ */
+bool bigint_exceeded(void);
+
+/** Creates a bigint with the value 0. @return NULL if memory is exhausted. */
 bigint *bigint_new(void);
 
 /** Accepts NULL. */

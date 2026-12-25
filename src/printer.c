@@ -326,11 +326,11 @@ enum { IN_PROGRESS = 1, DONE = 2 };
  * they are being traversed, which close cycles, or with shared set, all
  * that are reached more than once. Each gets the value zero in labels.
  */
-static scheme_status find_labels(scheme_value datum, bool shared,
+static scheme_status find_labels(scheme_gc *gc, scheme_value datum, bool shared,
                                  idmap *labels) {
   if (!is_compound(datum))
     return SCHEME_OK;
-  idmap *marks = idmap_new();
+  idmap *marks = idmap_new_counted(scheme__gc_counter(gc));
   visit *stack = malloc(64 * sizeof(*stack));
   size_t depth = 0, cap = 64;
   bool ok =
@@ -497,13 +497,10 @@ scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
   /* The datum is walked with pointers into it. */
   scheme__gc_inhibit(gc);
   output o = {.gc = gc, .port = port, .len = 0, .status = SCHEME_OK};
-  idmap *labels = NULL;
-  if (style != SCHEME_WRITE_SIMPLE) {
-    labels = idmap_new();
-    o.status = labels == NULL
-                   ? SCHEME_ERROR_OUT_OF_MEMORY
-                   : find_labels(datum, style == SCHEME_WRITE_SHARED, labels);
-  }
+  idmap *labels = idmap_new_counted(scheme__gc_counter(gc));
+  o.status = labels == NULL
+                 ? SCHEME_ERROR_OUT_OF_MEMORY
+                 : find_labels(gc, datum, style == SCHEME_WRITE_SHARED, labels);
   if (o.status == SCHEME_OK)
     write_datum(&o, datum, labels, style == SCHEME_DISPLAY);
   flush_output(&o);

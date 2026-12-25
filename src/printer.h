@@ -12,7 +12,10 @@ typedef enum {
   SCHEME_WRITE,
   /* Readable output; datum labels mark all shared pairs and vectors. */
   SCHEME_WRITE_SHARED,
-  /* Readable output without datum labels; loops on cycles. */
+  /*
+   * Readable output without datum labels, except for cycles, which would
+   * otherwise be written without end.
+   */
   SCHEME_WRITE_SIMPLE,
   /* Strings and characters as they are; datum labels mark cycles. */
   SCHEME_DISPLAY

@@ -10,10 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
 /* Blames the port at index for a failure that concerns it. */
 static scheme_status port_status(scheme_vm *vm, scheme_status s, size_t index) {
   if (s == SCHEME_ERROR_WRONG_TYPE || s == SCHEME_ERROR_CLOSED_PORT)
@@ -21,81 +17,75 @@ static scheme_status port_status(scheme_vm *vm, scheme_status s, size_t index) {
   return s;
 }
 
-#define PREDICATE(name, test)                                                  \
-  PRIMITIVE(name) {                                                            \
-    *result = scheme_make_boolean(test(args[0]));                              \
-    return SCHEME_OK;                                                          \
-  }
+SCHEME__PREDICATE(p_port_p, scheme_is_port)
+SCHEME__PREDICATE(p_input_port_p, scheme_is_input_port)
+SCHEME__PREDICATE(p_output_port_p, scheme_is_output_port)
+SCHEME__PREDICATE(p_textual_port_p, scheme_is_textual_port)
+SCHEME__PREDICATE(p_binary_port_p, scheme_is_binary_port)
+SCHEME__PREDICATE(p_eof_object_p, scheme_is_eof)
 
-PREDICATE(p_port_p, scheme_is_port)
-PREDICATE(p_input_port_p, scheme_is_input_port)
-PREDICATE(p_output_port_p, scheme_is_output_port)
-PREDICATE(p_textual_port_p, scheme_is_textual_port)
-PREDICATE(p_binary_port_p, scheme_is_binary_port)
-PREDICATE(p_eof_object_p, scheme_is_eof)
-
-PRIMITIVE(p_input_port_open_p) {
+SCHEME__PRIMITIVE(p_input_port_open_p) {
   scheme_status s = scheme__expect(vm, scheme_is_input_port(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_make_boolean(scheme_is_input_port_open(args[0]));
   return s;
 }
 
-PRIMITIVE(p_output_port_open_p) {
+SCHEME__PRIMITIVE(p_output_port_open_p) {
   scheme_status s = scheme__expect(vm, scheme_is_output_port(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_make_boolean(scheme_is_output_port_open(args[0]));
   return s;
 }
 
-PRIMITIVE(p_eof_object) {
+SCHEME__PRIMITIVE(p_eof_object) {
   *result = scheme_eof();
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_close_port) {
+SCHEME__PRIMITIVE(p_close_port) {
   scheme_status s = scheme__expect(vm, scheme_is_port(args[0]), 0);
   return s != SCHEME_OK ? s : scheme_close_port(scheme__vm_gc(vm), args[0]);
 }
 
-PRIMITIVE(p_close_input_port) {
+SCHEME__PRIMITIVE(p_close_input_port) {
   scheme_status s = scheme__expect(vm, scheme_is_input_port(args[0]), 0);
   return s != SCHEME_OK ? s : scheme_close_port(scheme__vm_gc(vm), args[0]);
 }
 
-PRIMITIVE(p_close_output_port) {
+SCHEME__PRIMITIVE(p_close_output_port) {
   scheme_status s = scheme__expect(vm, scheme_is_output_port(args[0]), 0);
   return s != SCHEME_OK ? s : scheme_close_port(scheme__vm_gc(vm), args[0]);
 }
 
-PRIMITIVE(p_open_input_string) {
+SCHEME__PRIMITIVE(p_open_input_string) {
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   return s != SCHEME_OK
              ? s
              : scheme_open_input_string(scheme__vm_gc(vm), args[0], result);
 }
 
-PRIMITIVE(p_open_output_string) {
+SCHEME__PRIMITIVE(p_open_output_string) {
   return scheme_open_output_string(scheme__vm_gc(vm), result);
 }
 
-PRIMITIVE(p_get_output_string) {
+SCHEME__PRIMITIVE(p_get_output_string) {
   return port_status(
       vm, scheme_get_output_string(scheme__vm_gc(vm), args[0], result), 0);
 }
 
-PRIMITIVE(p_open_input_bytevector) {
+SCHEME__PRIMITIVE(p_open_input_bytevector) {
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   return s != SCHEME_OK
              ? s
              : scheme_open_input_bytevector(scheme__vm_gc(vm), args[0], result);
 }
 
-PRIMITIVE(p_open_output_bytevector) {
+SCHEME__PRIMITIVE(p_open_output_bytevector) {
   return scheme_open_output_bytevector(scheme__vm_gc(vm), result);
 }
 
-PRIMITIVE(p_get_output_bytevector) {
+SCHEME__PRIMITIVE(p_get_output_bytevector) {
   return port_status(
       vm, scheme_get_output_bytevector(scheme__vm_gc(vm), args[0], result), 0);
 }
@@ -111,23 +101,23 @@ static scheme_status read_with(scheme_vm *vm, scheme_value *args, size_t argc,
   return port_status(vm, fn(scheme__vm_gc(vm), port, result), index);
 }
 
-PRIMITIVE(p_read_char) {
+SCHEME__PRIMITIVE(p_read_char) {
   return read_with(vm, args, argc, 0, scheme_read_char, result);
 }
 
-PRIMITIVE(p_peek_char) {
+SCHEME__PRIMITIVE(p_peek_char) {
   return read_with(vm, args, argc, 0, scheme_peek_char, result);
 }
 
-PRIMITIVE(p_read_line) {
+SCHEME__PRIMITIVE(p_read_line) {
   return read_with(vm, args, argc, 0, scheme_read_line, result);
 }
 
-PRIMITIVE(p_read_u8) {
+SCHEME__PRIMITIVE(p_read_u8) {
   return read_with(vm, args, argc, 0, scheme_read_u8, result);
 }
 
-PRIMITIVE(p_peek_u8) {
+SCHEME__PRIMITIVE(p_peek_u8) {
   return read_with(vm, args, argc, 0, scheme_peek_u8, result);
 }
 
@@ -143,15 +133,15 @@ static scheme_status ready_with(scheme_vm *vm, scheme_value *args, size_t argc,
   return s;
 }
 
-PRIMITIVE(p_char_ready_p) {
+SCHEME__PRIMITIVE(p_char_ready_p) {
   return ready_with(vm, args, argc, scheme_char_ready, result);
 }
 
-PRIMITIVE(p_u8_ready_p) {
+SCHEME__PRIMITIVE(p_u8_ready_p) {
   return ready_with(vm, args, argc, scheme_u8_ready, result);
 }
 
-PRIMITIVE(p_read_string) {
+SCHEME__PRIMITIVE(p_read_string) {
   size_t k;
   scheme_status s = scheme__index(vm, args, 0, SIZE_MAX, &k);
   if (s != SCHEME_OK)
@@ -162,7 +152,7 @@ PRIMITIVE(p_read_string) {
                      1);
 }
 
-PRIMITIVE(p_read_bytevector) {
+SCHEME__PRIMITIVE(p_read_bytevector) {
   size_t k;
   scheme_status s = scheme__index(vm, args, 0, SIZE_MAX, &k);
   if (s != SCHEME_OK)
@@ -173,7 +163,7 @@ PRIMITIVE(p_read_bytevector) {
       vm, scheme_read_bytevector(scheme__vm_gc(vm), port, k, result), 1);
 }
 
-PRIMITIVE(p_read_bytevector_x) {
+SCHEME__PRIMITIVE(p_read_bytevector_x) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -191,19 +181,19 @@ PRIMITIVE(p_read_bytevector_x) {
                      1);
 }
 
-PRIMITIVE(p_read) {
+SCHEME__PRIMITIVE(p_read) {
   scheme_value port =
       scheme__port_argument(vm, args, argc, 0, SCHEME__VM_INPUT);
   scheme_read_error error;
   scheme_status s = scheme_read(scheme__vm_gc(vm), port, NULL, result, &error);
   if (s == SCHEME_ERROR_READ)
-    return scheme__vm_fail(vm, s, "%u:%u: %s", (unsigned)error.position.line,
-                           (unsigned)error.position.column,
+    return scheme__vm_fail(vm, s, "%zu:%zu: %s", error.position.line,
+                           error.position.column,
                            scheme_read_error_message(&error));
   return port_status(vm, s, 0);
 }
 
-PRIMITIVE(p_write_char) {
+SCHEME__PRIMITIVE(p_write_char) {
   scheme_status s = scheme__expect(vm, scheme_is_char(args[0]), 0);
   if (s != SCHEME_OK)
     return s;
@@ -215,7 +205,7 @@ PRIMITIVE(p_write_char) {
       1);
 }
 
-PRIMITIVE(p_write_string) {
+SCHEME__PRIMITIVE(p_write_string) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -229,7 +219,7 @@ PRIMITIVE(p_write_string) {
       vm, scheme_write_string(scheme__vm_gc(vm), port, args[0], start, end), 1);
 }
 
-PRIMITIVE(p_write_u8) {
+SCHEME__PRIMITIVE(p_write_u8) {
   size_t b;
   scheme_status s = scheme__index(vm, args, 0, 255, &b);
   if (s != SCHEME_OK)
@@ -240,7 +230,7 @@ PRIMITIVE(p_write_u8) {
                      1);
 }
 
-PRIMITIVE(p_write_bytevector) {
+SCHEME__PRIMITIVE(p_write_bytevector) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -255,13 +245,13 @@ PRIMITIVE(p_write_bytevector) {
       1);
 }
 
-PRIMITIVE(p_newline) {
+SCHEME__PRIMITIVE(p_newline) {
   scheme_value port =
       scheme__port_argument(vm, args, argc, 0, SCHEME__VM_OUTPUT);
   return port_status(vm, scheme_newline(scheme__vm_gc(vm), port), 0);
 }
 
-PRIMITIVE(p_flush_output_port) {
+SCHEME__PRIMITIVE(p_flush_output_port) {
   scheme_value port =
       scheme__port_argument(vm, args, argc, 0, SCHEME__VM_OUTPUT);
   return port_status(vm, scheme_flush_output_port(scheme__vm_gc(vm), port), 0);
@@ -275,29 +265,31 @@ static scheme_status write_with(scheme_vm *vm, scheme_value *args, size_t argc,
                      1);
 }
 
-PRIMITIVE(p_write) { return write_with(vm, args, argc, SCHEME_WRITE); }
+SCHEME__PRIMITIVE(p_write) { return write_with(vm, args, argc, SCHEME_WRITE); }
 
-PRIMITIVE(p_write_shared) {
+SCHEME__PRIMITIVE(p_write_shared) {
   return write_with(vm, args, argc, SCHEME_WRITE_SHARED);
 }
 
-PRIMITIVE(p_write_simple) {
+SCHEME__PRIMITIVE(p_write_simple) {
   return write_with(vm, args, argc, SCHEME_WRITE_SIMPLE);
 }
 
-PRIMITIVE(p_display) { return write_with(vm, args, argc, SCHEME_DISPLAY); }
+SCHEME__PRIMITIVE(p_display) {
+  return write_with(vm, args, argc, SCHEME_DISPLAY);
+}
 
-PRIMITIVE(p_current_input_port) {
+SCHEME__PRIMITIVE(p_current_input_port) {
   *result = scheme__vm_get(vm, SCHEME__VM_INPUT);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_current_output_port) {
+SCHEME__PRIMITIVE(p_current_output_port) {
   *result = scheme__vm_get(vm, SCHEME__VM_OUTPUT);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_current_error_port) {
+SCHEME__PRIMITIVE(p_current_error_port) {
   *result = scheme__vm_get(vm, SCHEME__VM_ERROR);
   return SCHEME_OK;
 }
@@ -312,15 +304,15 @@ static scheme_status set_port(scheme_vm *vm, scheme_value port,
   return s;
 }
 
-PRIMITIVE(p_set_current_input_port) {
+SCHEME__PRIMITIVE(p_set_current_input_port) {
   return set_port(vm, args[0], SCHEME__VM_INPUT);
 }
 
-PRIMITIVE(p_set_current_output_port) {
+SCHEME__PRIMITIVE(p_set_current_output_port) {
   return set_port(vm, args[0], SCHEME__VM_OUTPUT);
 }
 
-PRIMITIVE(p_set_current_error_port) {
+SCHEME__PRIMITIVE(p_set_current_error_port) {
   return set_port(vm, args[0], SCHEME__VM_ERROR);
 }
 
@@ -359,23 +351,23 @@ static scheme_status open_file(scheme_vm *vm, scheme_value *args,
   return s;
 }
 
-PRIMITIVE(p_open_input_file) {
+SCHEME__PRIMITIVE(p_open_input_file) {
   return open_file(vm, args, SCHEME_PORT_INPUT, result);
 }
 
-PRIMITIVE(p_open_binary_input_file) {
+SCHEME__PRIMITIVE(p_open_binary_input_file) {
   return open_file(vm, args, SCHEME_PORT_INPUT | SCHEME_PORT_BINARY, result);
 }
 
-PRIMITIVE(p_open_output_file) {
+SCHEME__PRIMITIVE(p_open_output_file) {
   return open_file(vm, args, SCHEME_PORT_OUTPUT, result);
 }
 
-PRIMITIVE(p_open_binary_output_file) {
+SCHEME__PRIMITIVE(p_open_binary_output_file) {
   return open_file(vm, args, SCHEME_PORT_OUTPUT | SCHEME_PORT_BINARY, result);
 }
 
-PRIMITIVE(p_file_exists_p) {
+SCHEME__PRIMITIVE(p_file_exists_p) {
   char *path = NULL;
   scheme_status s = path_of(vm, args, &path);
   if (s != SCHEME_OK)
@@ -388,7 +380,7 @@ PRIMITIVE(p_file_exists_p) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_delete_file) {
+SCHEME__PRIMITIVE(p_delete_file) {
   char *path = NULL;
   scheme_status s = path_of(vm, args, &path);
   if (s != SCHEME_OK)

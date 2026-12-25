@@ -123,6 +123,15 @@ void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size);
  */
 bool scheme__gc_try_account(scheme_gc *gc, size_t size);
 
+/** Counts the memory of idmaps with scheme__gc_try_account(). */
+const idmap_counter *scheme__gc_counter(scheme_gc *gc);
+
+/**
+ * Counts size bytes like scheme__gc_try_account(), but collects first if
+ * they would exceed the limit, so it may move objects.
+ */
+bool scheme__gc_charge(scheme_gc *gc, size_t size);
+
 /**
  * Limits the bytes the heap may hold, buffers included; SIZE_MAX, the
  * default, means no limit. An allocation beyond it fails as if memory were

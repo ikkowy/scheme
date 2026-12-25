@@ -8,6 +8,8 @@ void scheme__budget_init(scheme__budget *b) {
   b->fuel = SIZE_MAX;
   b->has_deadline = false;
   atomic_init(&b->interrupt, false);
+  b->stop = SCHEME_OK;
+  b->work = 0;
 }
 
 static bool is_past(const struct timespec *deadline) {
@@ -19,6 +21,8 @@ static bool is_past(const struct timespec *deadline) {
 }
 
 scheme_status scheme__budget_check(scheme__budget *b) {
+  if (b->stop != SCHEME_OK)
+    return b->stop;
   if (atomic_exchange(&b->interrupt, false))
     return SCHEME_ERROR_INTERRUPTED;
   if (b->has_deadline && is_past(&b->deadline))
@@ -36,13 +40,31 @@ scheme_status scheme__budget_check(scheme__budget *b) {
   return SCHEME_OK;
 }
 
+void scheme__budget_poll(scheme__budget *b) {
+  /* The steps not taken yet go back, so that the count stays exact. */
+  if (b->fuel != SIZE_MAX)
+    b->fuel += b->ticks;
+  b->ticks = 0;
+  b->work = 0;
+}
+
+scheme_status scheme__budget_due(scheme__budget *b) {
+  if (b->ticks != 0 || b->work != 0)
+    return SCHEME_OK;
+  /* Once until the next poll. */
+  b->work = 1;
+  if (b->stop != SCHEME_OK)
+    return b->stop;
+  if (atomic_exchange(&b->interrupt, false))
+    return SCHEME_ERROR_INTERRUPTED;
+  if (b->has_deadline && is_past(&b->deadline))
+    return SCHEME_ERROR_TIMEOUT;
+  return SCHEME_OK;
+}
+
 void scheme__budget_set_fuel(scheme__budget *b, size_t steps) {
   b->fuel = steps;
   b->ticks = 0;
-}
-
-size_t scheme__budget_fuel(const scheme__budget *b) {
-  return b->fuel == SIZE_MAX ? SIZE_MAX : b->fuel + b->ticks;
 }
 
 void scheme__budget_set_deadline(scheme__budget *b,
@@ -50,6 +72,11 @@ void scheme__budget_set_deadline(scheme__budget *b,
   b->has_deadline = deadline != NULL;
   if (deadline != NULL)
     b->deadline = *deadline;
+  b->ticks = 0;
+}
+
+void scheme__budget_stop(scheme__budget *b, scheme_status status) {
+  b->stop = status;
   b->ticks = 0;
 }
 

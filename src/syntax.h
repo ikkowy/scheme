@@ -98,6 +98,13 @@ typedef struct {
 } scheme__expander;
 
 /**
+ * Sets *acyclic to whether form has no cycle through its pairs and vectors;
+ * it may share structure.
+ */
+scheme_status scheme__check_acyclic(scheme_gc *gc, scheme_value form,
+                                    bool *acyclic);
+
+/**
  * Makes a macro from a syntax-rules form. On SCHEME_ERROR_SYNTAX, the
  * expander's message and culprit tell what is wrong.
  */

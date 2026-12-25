@@ -873,7 +873,8 @@ static step lex_label(scheme_lexer *lx, scheme_lexer_position start,
     if (r == READ_OK && is_digit(cp)) {
       advance(lx, cp, len);
       size_t digit = cp - '0';
-      if (label > (SIZE_MAX - digit) / 10)
+      /* SIZE_MAX itself stays free, as it does not fit in a label table. */
+      if (label >= (SIZE_MAX - digit) / 10)
         too_large = true;
       else
         label = label * 10 + digit;

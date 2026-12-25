@@ -41,6 +41,17 @@ typedef struct {
   scheme_value imag;
 } scheme__compnum;
 
+/**
+ * SCHEME_OK, or why making a number failed: SCHEME_ERROR_RESTRICTION for the
+ * size limit of bigint_set_max_bits(), else SCHEME_ERROR_OUT_OF_MEMORY.
+ */
+static inline scheme_status scheme__number_status(bool ok) {
+  if (ok)
+    return SCHEME_OK;
+  return bigint_exceeded() ? SCHEME_ERROR_RESTRICTION
+                           : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
 static inline bool scheme__is_object_type(scheme_value v, scheme_type type) {
   return scheme__is_object(v) && scheme__object_of(v)->type == type;
 }

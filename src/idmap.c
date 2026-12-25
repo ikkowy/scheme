@@ -13,7 +13,17 @@ struct idmap {
   entry *slots;
   size_t cap;
   size_t count;
+  const idmap_counter *counter; /* NULL if not counted */
 };
+
+static bool take(const idmap_counter *counter, size_t bytes) {
+  return counter == NULL || counter->take(counter->context, bytes);
+}
+
+static void give(const idmap_counter *counter, size_t bytes) {
+  if (counter != NULL)
+    counter->give(counter->context, bytes);
+}
 
 static size_t hash(uintptr_t key) {
   /* Fibonacci hashing spreads aligned addresses over all slots. */
@@ -29,23 +39,30 @@ static entry *find(const idmap *map, uintptr_t key) {
   }
 }
 
-idmap *idmap_new(void) {
-  idmap *map = malloc(sizeof(*map));
-  if (map == NULL)
+enum { INITIAL_CAP = 16 };
+
+idmap *idmap_new_counted(const idmap_counter *counter) {
+  size_t size = sizeof(idmap) + INITIAL_CAP * sizeof(entry);
+  if (!take(counter, size))
     return NULL;
-  map->cap = 16;
-  map->count = 0;
-  map->slots = calloc(map->cap, sizeof(entry));
-  if (map->slots == NULL) {
+  idmap *map = malloc(sizeof(*map));
+  entry *slots = calloc(INITIAL_CAP, sizeof(entry));
+  if (map == NULL || slots == NULL) {
     free(map);
+    free(slots);
+    give(counter, size);
     return NULL;
   }
+  *map = (idmap){slots, INITIAL_CAP, 0, counter};
   return map;
 }
+
+idmap *idmap_new(void) { return idmap_new_counted(NULL); }
 
 void idmap_free(idmap *map) {
   if (map == NULL)
     return;
+  give(map->counter, idmap_memory_size(map));
   free(map->slots);
   free(map);
 }
@@ -62,10 +79,16 @@ bool idmap_get(const idmap *map, uintptr_t key, uintptr_t *value) {
 static bool grow(idmap *map) {
   if (map->cap > SIZE_MAX / 2 / sizeof(entry))
     return false;
-  idmap bigger = {calloc(map->cap * 2, sizeof(entry)), map->cap * 2,
-                  map->count};
-  if (bigger.slots == NULL)
+  size_t more = map->cap * 2 * sizeof(entry);
+  if (!take(map->counter, more))
     return false;
+  idmap bigger = {calloc(map->cap * 2, sizeof(entry)), map->cap * 2, map->count,
+                  map->counter};
+  if (bigger.slots == NULL) {
+    give(map->counter, more);
+    return false;
+  }
+  give(map->counter, map->cap * sizeof(entry));
   for (size_t i = 0; i < map->cap; i++) {
     if (map->slots[i].key != 0)
       *find(&bigger, map->slots[i].key) = map->slots[i];
@@ -114,7 +137,7 @@ size_t idmap_memory_size(const idmap *map) {
 
 bool idmap_rekey(idmap *map, uintptr_t (*rekey)(void *context, uintptr_t key),
                  void *context) {
-  idmap rekeyed = {calloc(map->cap, sizeof(entry)), map->cap, 0};
+  idmap rekeyed = {calloc(map->cap, sizeof(entry)), map->cap, 0, map->counter};
   if (rekeyed.slots == NULL)
     return false;
   for (size_t i = 0; i < map->cap; i++) {

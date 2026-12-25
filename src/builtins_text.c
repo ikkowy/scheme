@@ -8,27 +8,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
-static scheme_status out_of_memory_unless(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
-
-PRIMITIVE(p_char_p) {
+SCHEME__PRIMITIVE(p_char_p) {
   *result = scheme_make_boolean(scheme_is_char(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_char_to_integer) {
+SCHEME__PRIMITIVE(p_char_to_integer) {
   scheme_status s = scheme__expect(vm, scheme_is_char(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_make_fixnum(scheme_char_value(args[0]));
   return s;
 }
 
-PRIMITIVE(p_integer_to_char) {
+SCHEME__PRIMITIVE(p_integer_to_char) {
   size_t n;
   scheme_status s = scheme__index(vm, args, 0, 0x10FFFF, &n);
   if (s == SCHEME_OK && !unicode_is_scalar((unicode_codepoint)n))
@@ -67,7 +59,9 @@ static scheme_status compare_chars(scheme_vm *vm, scheme_value *args,
 }
 
 #define COMPARE(name, compare, accept, fold)                                   \
-  PRIMITIVE(name) { return compare(vm, args, argc, accept, fold, result); }
+  SCHEME__PRIMITIVE(name) {                                                    \
+    return compare(vm, args, argc, accept, fold, result);                      \
+  }
 
 COMPARE(p_char_eq, compare_chars, EQUAL, false)
 COMPARE(p_char_lt, compare_chars, LESS, false)
@@ -94,7 +88,7 @@ static bool is_numeric(unicode_codepoint cp) {
 }
 
 #define CHAR_TEST(name, test)                                                  \
-  PRIMITIVE(name) { return char_test(vm, args, test, result); }
+  SCHEME__PRIMITIVE(name) { return char_test(vm, args, test, result); }
 
 CHAR_TEST(p_char_alphabetic_p, unicode_is_alphabetic)
 CHAR_TEST(p_char_numeric_p, is_numeric)
@@ -102,7 +96,7 @@ CHAR_TEST(p_char_whitespace_p, unicode_is_white_space)
 CHAR_TEST(p_char_upper_case_p, unicode_is_uppercase)
 CHAR_TEST(p_char_lower_case_p, unicode_is_lowercase)
 
-PRIMITIVE(p_digit_value) {
+SCHEME__PRIMITIVE(p_digit_value) {
   scheme_status s = scheme__expect(vm, scheme_is_char(args[0]), 0);
   if (s != SCHEME_OK)
     return s;
@@ -120,22 +114,24 @@ static scheme_status char_map(scheme_vm *vm, scheme_value *args,
   return s;
 }
 
-PRIMITIVE(p_char_upcase) { return char_map(vm, args, unicode_upcase, result); }
+SCHEME__PRIMITIVE(p_char_upcase) {
+  return char_map(vm, args, unicode_upcase, result);
+}
 
-PRIMITIVE(p_char_downcase) {
+SCHEME__PRIMITIVE(p_char_downcase) {
   return char_map(vm, args, unicode_downcase, result);
 }
 
-PRIMITIVE(p_char_foldcase) {
+SCHEME__PRIMITIVE(p_char_foldcase) {
   return char_map(vm, args, unicode_foldcase, result);
 }
 
-PRIMITIVE(p_string_p) {
+SCHEME__PRIMITIVE(p_string_p) {
   *result = scheme_make_boolean(scheme_is_string(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_make_string) {
+SCHEME__PRIMITIVE(p_make_string) {
   size_t n;
   scheme_status s = scheme__index(vm, args, 0, SIZE_MAX, &n);
   if (s == SCHEME_OK && argc > 1)
@@ -143,7 +139,7 @@ PRIMITIVE(p_make_string) {
   if (s != SCHEME_OK)
     return s;
   unicode_codepoint fill = argc > 1 ? scheme_char_value(args[1]) : ' ';
-  return out_of_memory_unless(
+  return scheme__out_of_memory_unless(
       scheme_make_string(scheme__vm_gc(vm), n, fill, result));
 }
 
@@ -155,13 +151,13 @@ static scheme_status string_of_chars(scheme_vm *vm, const scheme_value *values,
     return SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; k < count; k++)
     cps[k] = scheme_char_value(values[k]);
-  scheme_status s = out_of_memory_unless(
+  scheme_status s = scheme__out_of_memory_unless(
       scheme_make_string_codepoints(scheme__vm_gc(vm), cps, count, result));
   free(cps);
   return s;
 }
 
-PRIMITIVE(p_string) {
+SCHEME__PRIMITIVE(p_string) {
   for (size_t k = 0; k < argc; k++) {
     if (!scheme_is_char(args[k]))
       return scheme__vm_bad_argument(vm, k, SCHEME_ERROR_WRONG_TYPE);
@@ -169,14 +165,14 @@ PRIMITIVE(p_string) {
   return string_of_chars(vm, args, argc, result);
 }
 
-PRIMITIVE(p_string_length) {
+SCHEME__PRIMITIVE(p_string_length) {
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_make_fixnum((intptr_t)scheme_string_length(args[0]));
   return s;
 }
 
-PRIMITIVE(p_string_ref) {
+SCHEME__PRIMITIVE(p_string_ref) {
   size_t k;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -186,7 +182,7 @@ PRIMITIVE(p_string_ref) {
   return s;
 }
 
-PRIMITIVE(p_string_set) {
+SCHEME__PRIMITIVE(p_string_set) {
   size_t k;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -196,8 +192,8 @@ PRIMITIVE(p_string_set) {
   if (s == SCHEME_OK)
     s = scheme__expect(vm, scheme_is_char(args[2]), 2);
   if (s == SCHEME_OK)
-    s = out_of_memory_unless(scheme_string_set(scheme__vm_gc(vm), args[0], k,
-                                               scheme_char_value(args[2])));
+    s = scheme__out_of_memory_unless(scheme_string_set(
+        scheme__vm_gc(vm), args[0], k, scheme_char_value(args[2])));
   return s;
 }
 
@@ -237,6 +233,7 @@ static scheme_status compare_strings(scheme_vm *vm, scheme_value *args,
     s = utf8_of(args[k], 0, scheme_string_length(args[k]), &text, &len);
     if (s != SCHEME_OK)
       break;
+    scheme__vm_work(vm, len);
     if (fold) {
       uint8_t *folded = unicode_foldcase_utf8(text, len, &len);
       free(text);
@@ -288,25 +285,25 @@ static scheme_status string_case(scheme_vm *vm, scheme_value *args, case_fn *fn,
   free(text);
   if (mapped == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
-  s = out_of_memory_unless(
+  s = scheme__out_of_memory_unless(
       scheme_make_string_utf8(scheme__vm_gc(vm), mapped, len, result));
   free(mapped);
   return s;
 }
 
-PRIMITIVE(p_string_upcase) {
+SCHEME__PRIMITIVE(p_string_upcase) {
   return string_case(vm, args, unicode_upcase_utf8, result);
 }
 
-PRIMITIVE(p_string_downcase) {
+SCHEME__PRIMITIVE(p_string_downcase) {
   return string_case(vm, args, unicode_downcase_utf8, result);
 }
 
-PRIMITIVE(p_string_foldcase) {
+SCHEME__PRIMITIVE(p_string_foldcase) {
   return string_case(vm, args, unicode_foldcase_utf8, result);
 }
 
-PRIMITIVE(p_string_copy) {
+SCHEME__PRIMITIVE(p_string_copy) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -314,22 +311,20 @@ PRIMITIVE(p_string_copy) {
                       &end);
   if (s != SCHEME_OK)
     return s;
-  return out_of_memory_unless(
+  return scheme__out_of_memory_unless(
       scheme_substring(scheme__vm_gc(vm), args[0], start, end, result));
 }
 
-PRIMITIVE(p_substring) { return p_string_copy(vm, args, argc, result); }
-
-PRIMITIVE(p_string_append) {
+SCHEME__PRIMITIVE(p_string_append) {
   for (size_t k = 0; k < argc; k++) {
     if (!scheme_is_string(args[k]))
       return scheme__vm_bad_argument(vm, k, SCHEME_ERROR_WRONG_TYPE);
   }
-  return out_of_memory_unless(
+  return scheme__out_of_memory_unless(
       scheme__string_append(scheme__vm_gc(vm), args, argc, result));
 }
 
-PRIMITIVE(p_string_to_list) {
+SCHEME__PRIMITIVE(p_string_to_list) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -342,14 +337,14 @@ PRIMITIVE(p_string_to_list) {
   SCHEME_GC_PROTECT(gc, list);
   for (size_t k = end; k-- > start && s == SCHEME_OK;) {
     scheme_value c = scheme_make_char(scheme_string_ref(args[0], k));
-    s = out_of_memory_unless(scheme_make_pair(gc, c, list, &list));
+    s = scheme__out_of_memory_unless(scheme_make_pair(gc, c, list, &list));
   }
   SCHEME_GC_UNPROTECT(gc, list);
   *result = list;
   return s;
 }
 
-PRIMITIVE(p_list_to_string) {
+SCHEME__PRIMITIVE(p_list_to_string) {
   size_t n;
   if (!scheme__list_length(args[0], &n))
     return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
@@ -366,13 +361,13 @@ PRIMITIVE(p_list_to_string) {
     cps[k++] = scheme_char_value(scheme_car(l));
   }
   if (s == SCHEME_OK)
-    s = out_of_memory_unless(
+    s = scheme__out_of_memory_unless(
         scheme_make_string_codepoints(scheme__vm_gc(vm), cps, n, result));
   free(cps);
   return s;
 }
 
-PRIMITIVE(p_string_copy_x) {
+SCHEME__PRIMITIVE(p_string_copy_x) {
   size_t at, start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -390,19 +385,20 @@ PRIMITIVE(p_string_copy_x) {
     return s;
   /* A copy first, since the strings may be the same. */
   size_t n = end - start;
+  scheme__vm_work(vm, n);
   unicode_codepoint *cps = malloc((n > 0 ? n : 1) * sizeof(*cps));
   if (cps == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; k < n; k++)
     cps[k] = scheme_string_ref(args[2], start + k);
   for (size_t k = 0; k < n && s == SCHEME_OK; k++)
-    s = out_of_memory_unless(
+    s = scheme__out_of_memory_unless(
         scheme_string_set(scheme__vm_gc(vm), args[0], at + k, cps[k]));
   free(cps);
   return s;
 }
 
-PRIMITIVE(p_string_fill) {
+SCHEME__PRIMITIVE(p_string_fill) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -414,13 +410,14 @@ PRIMITIVE(p_string_fill) {
                       &end);
   if (s != SCHEME_OK)
     return s;
+  scheme__vm_work(vm, end - start);
   for (size_t k = start; s == SCHEME_OK && k < end; k++)
-    s = out_of_memory_unless(scheme_string_set(scheme__vm_gc(vm), args[0], k,
-                                               scheme_char_value(args[1])));
+    s = scheme__out_of_memory_unless(scheme_string_set(
+        scheme__vm_gc(vm), args[0], k, scheme_char_value(args[1])));
   return s;
 }
 
-PRIMITIVE(p_string_to_utf8) {
+SCHEME__PRIMITIVE(p_string_to_utf8) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -444,7 +441,7 @@ PRIMITIVE(p_string_to_utf8) {
   return s;
 }
 
-PRIMITIVE(p_utf8_to_string) {
+SCHEME__PRIMITIVE(p_utf8_to_string) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -462,7 +459,7 @@ PRIMITIVE(p_utf8_to_string) {
     return SCHEME_ERROR_OUT_OF_MEMORY;
   if (len > 0)
     memcpy(text, bytes, len);
-  s = out_of_memory_unless(
+  s = scheme__out_of_memory_unless(
       scheme_make_string_utf8(scheme__vm_gc(vm), text, len, result));
   free(text);
   return s;
@@ -512,7 +509,7 @@ const scheme__builtin scheme__text_builtins[] = {
     {"string-upcase", p_string_upcase, 1, 1},
     {"string-downcase", p_string_downcase, 1, 1},
     {"string-foldcase", p_string_foldcase, 1, 1},
-    {"substring", p_substring, 3, 3},
+    {"substring", p_string_copy, 3, 3},
     {"string-append", p_string_append, 0, ANY},
     {"string->list", p_string_to_list, 1, 3},
     {"list->string", p_list_to_string, 1, 1},

@@ -208,7 +208,10 @@ scheme_status scheme_write_string(scheme_gc *gc, scheme_value port,
                                   scheme_value string, size_t start,
                                   size_t end);
 
-/** Writes len bytes of valid UTF-8 to a textual port. */
+/**
+ * Writes len bytes of valid UTF-8 to a textual port. Like the other
+ * writing functions, it may collect, so s must not point into the heap.
+ */
 scheme_status scheme_write_utf8(scheme_gc *gc, scheme_value port,
                                 const uint8_t *s, size_t len);
 

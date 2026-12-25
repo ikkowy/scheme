@@ -6,12 +6,8 @@
 #include "symbol.h"
 #include "vector.h"
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
 /* (%make-record-type name (field ...)) */
-PRIMITIVE(p_make_record_type) {
+SCHEME__PRIMITIVE(p_make_record_type) {
   size_t n;
   scheme_status s = scheme__expect(vm, scheme_is_symbol(args[0]), 0);
   if (s == SCHEME_OK)
@@ -34,7 +30,7 @@ PRIMITIVE(p_make_record_type) {
 }
 
 /* (%record-field-index type field) */
-PRIMITIVE(p_record_field_index) {
+SCHEME__PRIMITIVE(p_record_field_index) {
   scheme_status s = scheme__expect(vm, scheme_is_record_type(args[0]), 0);
   if (s != SCHEME_OK)
     return s;
@@ -48,7 +44,7 @@ PRIMITIVE(p_record_field_index) {
   return scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
 }
 
-PRIMITIVE(p_make_record) {
+SCHEME__PRIMITIVE(p_make_record) {
   scheme_status s = scheme__expect(vm, scheme_is_record_type(args[0]), 0);
   if (s != SCHEME_OK)
     return s;
@@ -58,7 +54,7 @@ PRIMITIVE(p_make_record) {
 }
 
 /* (%record? obj type) */
-PRIMITIVE(p_record_p) {
+SCHEME__PRIMITIVE(p_record_p) {
   *result = scheme_make_boolean(
       scheme_is_record(args[0]) &&
       scheme_is_eq(scheme__record_of(args[0])->type, args[1]));
@@ -74,7 +70,7 @@ static scheme_status field_of(scheme_vm *vm, scheme_value *args,
 }
 
 /* (%record-ref record index) */
-PRIMITIVE(p_record_ref) {
+SCHEME__PRIMITIVE(p_record_ref) {
   size_t k;
   scheme_status s = field_of(vm, args, &k);
   if (s == SCHEME_OK)
@@ -83,7 +79,7 @@ PRIMITIVE(p_record_ref) {
 }
 
 /* (%record-set! record index value) */
-PRIMITIVE(p_record_set) {
+SCHEME__PRIMITIVE(p_record_set) {
   size_t k;
   scheme_status s = field_of(vm, args, &k);
   if (s == SCHEME_OK) {

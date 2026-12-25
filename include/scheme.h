@@ -44,29 +44,44 @@ typedef enum { SCHEME_OUTPUT, SCHEME_ERROR_OUTPUT } scheme_stream;
  * granted, so that a configuration of zeros is a strict sandbox.
  */
 typedef struct {
-  /* Bytes the heap may hold, the standard library included. A collection
-   * may briefly need about as much again. */
+  /**
+   * Bytes the heap may hold, the standard library and buffers included. A
+   * collection may briefly need about as much again, and the collector's
+   * own tables, of a size in proportion to the heap, are not counted.
+   */
   size_t memory_limit;
-  /* Stack slots of nested calls that have not returned. */
+  /** Stack slots of nested calls that have not returned. */
   size_t stack_limit;
-  /* Steps per evaluation: calls, loop iterations and compiler tasks. */
+  /** Steps per evaluation: calls, loop iterations and compiler tasks. */
   size_t step_limit;
-  /* Seconds per evaluation, checked like the steps. */
+  /**
+   * Seconds per evaluation of the wall clock, not of the processor,
+   * checked like the steps; a host callback's own time counts, but it is
+   * not interrupted.
+   */
   double time_limit;
-  /* Bits of an exact integer that arithmetic may produce; a larger result
-   * fails as if memory were exhausted. With a memory limit, at most a
-   * quarter of it. The limits on steps and time are checked between
-   * operations, and some operations take time that grows with the square
-   * of the size, such as number->string, which takes seconds beyond about
-   * 200000 bits. Against hostile programs, 65536 bits keep every operation
-   * short. */
+  /**
+   * Bits of an exact integer that arithmetic may produce; a larger result
+   * is an implementation restriction error, which the program may handle.
+   * Some operations, such as division, gcd, sqrt and
+   * conversion to and from text, take time that grows with the square of
+   * the size, and limits on steps and time are checked only between
+   * operations. 0 therefore means 65536 bits, which keep every operation
+   * short, if any other limit is set, and no limit otherwise; SIZE_MAX
+   * means no limit. Values below 4096 count as 4096.
+   */
   size_t number_bits;
-  /* Bytes per evaluation written to both outputs together; more fail. */
+  /**
+   * Bytes per evaluation written to both outputs together; more ends the
+   * evaluation with SCHEME_RESULT_OUTPUT_LIMIT.
+   */
   size_t output_limit;
-  /* The SCHEME_ALLOW_ flags granted. */
+  /** The SCHEME_ALLOW_ flags granted. */
   unsigned capabilities;
-  /* Directories, separated by colons, to search for libraries; may be
-   * NULL. Takes effect only with SCHEME_ALLOW_FILES. */
+  /**
+   * Directories, separated by colons, to search for libraries; may be
+   * NULL. Takes effect only with SCHEME_ALLOW_FILES.
+   */
   const char *library_path;
 
   /**
@@ -84,7 +99,7 @@ typedef struct {
    * @return false if reading failed.
    */
   bool (*read)(void *data, char *buf, size_t cap, size_t *count);
-  /* Passed to write and read. */
+  /** Passed to write and read. */
   void *data;
 } scheme_config;
 
@@ -97,6 +112,7 @@ typedef enum {
   SCHEME_RESULT_STEP_LIMIT,
   SCHEME_RESULT_TIMEOUT,
   SCHEME_RESULT_INTERRUPTED,
+  SCHEME_RESULT_OUTPUT_LIMIT,
   /* The program called exit; see scheme_instance_exit_code(). */
   SCHEME_RESULT_EXIT
 } scheme_result;
@@ -161,7 +177,8 @@ typedef bool scheme_host_procedure(scheme_call *call, void *data);
  * Defines a procedure named by the UTF-8 text name for later evaluations.
  * max_args may be SIZE_MAX for any number of arguments.
  *
- * @return false if memory is exhausted.
+ * @return false if memory is exhausted, the name is not UTF-8 or
+ *         min_args exceeds max_args.
  */
 bool scheme_instance_define(scheme_instance *instance, const char *name,
                             size_t min_args, size_t max_args,
@@ -190,13 +207,22 @@ const char *scheme_call_arg_string(scheme_call *call, size_t k, size_t *len);
 
 void scheme_call_return_boolean(scheme_call *call, bool value);
 
-/** @return false if memory is exhausted. */
+/**
+ * Memory exhausted here, or while copying an argument, ends the evaluation
+ * when the procedure returns.
+ *
+ * @return false if memory is exhausted.
+ */
 bool scheme_call_return_integer(scheme_call *call, int64_t value);
 
 /** @return false if memory is exhausted. */
 bool scheme_call_return_real(scheme_call *call, double value);
 
-/** Returns a string of len bytes of UTF-8; false if memory is exhausted. */
+/**
+ * Returns a string of len bytes of UTF-8.
+ *
+ * @return false if memory is exhausted or the text is not UTF-8.
+ */
 bool scheme_call_return_string(scheme_call *call, const char *text, size_t len);
 
 /** Sets the message of the error raised when the procedure returns false. */

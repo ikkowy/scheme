@@ -17,3 +17,19 @@ bool scheme__make_pair_slow(scheme_gc *gc, scheme_value car, scheme_value cdr,
   *out = scheme__value_of(&p->header);
   return true;
 }
+
+bool scheme__list_length(scheme_value v, size_t *out) {
+  size_t n = 0;
+  scheme_value slow = v;
+  while (scheme_is_pair(v)) {
+    v = scheme_cdr(v);
+    n++;
+    if (n % 2 == 0) {
+      slow = scheme_cdr(slow);
+      if (scheme_is_eq(slow, v) && scheme_is_pair(v))
+        return false;
+    }
+  }
+  *out = n;
+  return scheme_is_empty_list(v);
+}

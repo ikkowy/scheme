@@ -13,15 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
 extern char **environ;
-
-static scheme_status out_of_memory_unless(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
 
 /* Fails unless the instance has the capability. */
 #define REQUIRE(capability, what)                                              \
@@ -32,7 +24,7 @@ static scheme_status out_of_memory_unless(bool ok) {
   } while (0)
 
 /* A fresh list, so that changing it leaves the command line alone. */
-PRIMITIVE(p_command_line) {
+SCHEME__PRIMITIVE(p_command_line) {
   REQUIRE(SCHEME__CAPABILITY_PROCESS, "the command line");
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value l = scheme__vm_get(vm, SCHEME__VM_COMMAND_LINE);
@@ -57,7 +49,7 @@ PRIMITIVE(p_command_line) {
   SCHEME_GC_UNPROTECT(gc, l);
   if (ok)
     *result = head;
-  return out_of_memory_unless(ok);
+  return scheme__out_of_memory_unless(ok);
 }
 
 /* Text from the system as a string, or #f if it is not UTF-8. */
@@ -70,7 +62,7 @@ static bool system_string(scheme_gc *gc, const char *text, scheme_value *out) {
   return scheme_make_string_utf8(gc, (const uint8_t *)text, len, out);
 }
 
-PRIMITIVE(p_get_environment_variable) {
+SCHEME__PRIMITIVE(p_get_environment_variable) {
   REQUIRE(SCHEME__CAPABILITY_PROCESS, "access to the environment");
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s != SCHEME_OK)
@@ -85,12 +77,12 @@ PRIMITIVE(p_get_environment_variable) {
   free(name);
   *result = scheme_false();
   return value == NULL ? SCHEME_OK
-                       : out_of_memory_unless(
+                       : scheme__out_of_memory_unless(
                              system_string(scheme__vm_gc(vm), value, result));
 }
 
 /* An association list of the variables that are UTF-8. */
-PRIMITIVE(p_get_environment_variables) {
+SCHEME__PRIMITIVE(p_get_environment_variables) {
   REQUIRE(SCHEME__CAPABILITY_PROCESS, "access to the environment");
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value list = scheme_empty_list(), name = scheme_false();
@@ -117,36 +109,36 @@ PRIMITIVE(p_get_environment_variables) {
   SCHEME_GC_UNPROTECT(gc, value);
   SCHEME_GC_UNPROTECT(gc, name);
   SCHEME_GC_UNPROTECT(gc, list);
-  return out_of_memory_unless(ok);
+  return scheme__out_of_memory_unless(ok);
 }
 
-PRIMITIVE(p_current_second) {
+SCHEME__PRIMITIVE(p_current_second) {
   REQUIRE(SCHEME__CAPABILITY_TIME, "the clock");
   struct timespec t;
   if (clock_gettime(CLOCK_REALTIME, &t) != 0)
     return SCHEME_ERROR_IO;
-  return out_of_memory_unless(scheme_make_flonum(
+  return scheme__out_of_memory_unless(scheme_make_flonum(
       scheme__vm_gc(vm), (double)t.tv_sec + (double)t.tv_nsec / 1e9, result));
 }
 
 #define JIFFIES_PER_SECOND 1000000000L
 
-PRIMITIVE(p_current_jiffy) {
+SCHEME__PRIMITIVE(p_current_jiffy) {
   REQUIRE(SCHEME__CAPABILITY_TIME, "the clock");
   struct timespec t;
   if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
     return SCHEME_ERROR_IO;
-  return out_of_memory_unless(scheme_make_integer(
+  return scheme__out_of_memory_unless(scheme_make_integer(
       scheme__vm_gc(vm), (intmax_t)t.tv_sec * JIFFIES_PER_SECOND + t.tv_nsec,
       result));
 }
 
-PRIMITIVE(p_jiffies_per_second) {
+SCHEME__PRIMITIVE(p_jiffies_per_second) {
   *result = scheme_make_fixnum(JIFFIES_PER_SECOND);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_features) {
+SCHEME__PRIMITIVE(p_features) {
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value list = scheme_empty_list(), symbol;
   SCHEME_GC_PROTECT(gc, list);
@@ -158,11 +150,11 @@ PRIMITIVE(p_features) {
   }
   *result = list;
   SCHEME_GC_UNPROTECT(gc, list);
-  return out_of_memory_unless(ok);
+  return scheme__out_of_memory_unless(ok);
 }
 
 /* (%exit obj) ends the program at once; exit unwinds first. */
-PRIMITIVE(p_exit) {
+SCHEME__PRIMITIVE(p_exit) {
   REQUIRE(SCHEME__CAPABILITY_PROCESS, "exit");
   scheme__vm_exit(vm, args[0]);
   return SCHEME_OK;

@@ -688,6 +688,8 @@ static scheme_status say(scheme_gc *gc, scheme_value out, const char *text) {
 /* Appends the label and the written v to the transcript port. */
 static scheme_status note(scheme_gc *gc, scheme_value out, const char *label,
                           scheme_value v) {
+  /* Writing may collect. */
+  SCHEME_GC_PROTECT(gc, v);
   scheme_status s = say(gc, out, label);
   if (s == SCHEME_OK && scheme_is_error_object(v)) {
     s = scheme_write(gc, scheme_error_object_message(v), out, SCHEME_WRITE);
@@ -700,6 +702,7 @@ static scheme_status note(scheme_gc *gc, scheme_value out, const char *label,
     s = scheme_write(gc, v, out, SCHEME_WRITE);
   if (s == SCHEME_OK)
     s = scheme_newline(gc, out);
+  SCHEME_GC_UNPROTECT(gc, v);
   return s;
 }
 

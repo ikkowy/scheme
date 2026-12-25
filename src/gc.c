@@ -128,6 +128,9 @@ struct scheme_gc {
   scheme__budget budget;
   unsigned capabilities;
   char *library_path;
+  idmap_counter counter;
+  /* Where inline allocation points without eden, for valid arithmetic. */
+  uint8_t no_space;
 };
 
 /* Includes the buffers the object owns. */
@@ -663,7 +666,7 @@ static void flush(scheme_gc *gc) {
 static void refresh(scheme_gc *gc) {
   chunk *c = gc->eden.last;
   if (c == NULL) {
-    gc->head.bump = gc->head.limit = gc->mark = NULL;
+    gc->head.bump = gc->head.limit = gc->mark = &gc->no_space;
     return;
   }
   size_t room = c->size - c->used;
@@ -685,6 +688,8 @@ static void collect(scheme_gc *gc, bool major) {
   if (gc->inhibit > 0 || gc->collecting)
     return;
   flush(gc);
+  /* A collection is much work within a step. */
+  scheme__budget_poll(&gc->budget);
   gc->collecting = true;
   major = major || gc->remembered_lost;
   assert(major || scheme__gc_check_barriers(gc));
@@ -858,6 +863,8 @@ scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
   assert(size >= sizeof(scheme__object));
   flush(gc);
   if (size > LARGE_OBJECT || is_pinned_type(type)) {
+    /* Filling a large object is work, too. */
+    scheme__budget_work(&gc->budget, size / sizeof(scheme_value));
     obj = allocate_pinned(gc, type, size);
     refresh(gc);
     return obj;
@@ -934,10 +941,25 @@ void scheme__gc_account(scheme_gc *gc, size_t size) {
 }
 
 bool scheme__gc_try_account(scheme_gc *gc, size_t size) {
-  if (size > gc->limit || gc->allocated > gc->limit - size)
-    return false;
-  scheme__gc_account(gc, size);
-  return true;
+  flush(gc);
+  bool ok = size <= gc->limit && gc->allocated <= gc->limit - size;
+  if (ok) {
+    gc->allocated += size;
+    gc->young_bytes += size;
+  }
+  refresh(gc);
+  return ok;
+}
+
+bool scheme__gc_charge(scheme_gc *gc, size_t size) {
+  flush(gc);
+  bool ok = fits(gc, size);
+  if (ok) {
+    gc->allocated += size;
+    gc->young_bytes += size;
+  }
+  refresh(gc);
+  return ok;
 }
 
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size) {
@@ -979,6 +1001,7 @@ scheme_gc *scheme_gc_new(void) {
   scheme__budget_init(&gc->budget);
   gc->capabilities = SCHEME__CAPABILITY_ALL;
   gc->library_path = NULL;
+  gc->head.bump = gc->head.limit = gc->mark = &gc->no_space;
   scheme__gc_set_nursery_size(gc, NURSERY_SIZE);
   if (gc->eden.first == NULL) {
     free(gc);
@@ -1021,6 +1044,19 @@ void scheme_gc_free(scheme_gc *gc) {
 scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc) { return &gc->symbols; }
 
 scheme__budget *scheme__gc_budget(scheme_gc *gc) { return &gc->budget; }
+
+static bool counter_take(void *context, size_t bytes) {
+  return scheme__gc_try_account(context, bytes);
+}
+
+static void counter_give(void *context, size_t bytes) {
+  scheme__gc_release(context, NULL, bytes);
+}
+
+const idmap_counter *scheme__gc_counter(scheme_gc *gc) {
+  gc->counter = (idmap_counter){counter_take, counter_give, gc};
+  return &gc->counter;
+}
 
 unsigned scheme__gc_capabilities(const scheme_gc *gc) {
   return gc->capabilities;

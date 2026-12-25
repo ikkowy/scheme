@@ -21,8 +21,21 @@ size_t bigint_set_max_bits(size_t bits) {
   return old;
 }
 
+static _Thread_local bool exceeded = false;
+
+bool bigint_exceeded(void) {
+  bool was = exceeded;
+  exceeded = false;
+  return was;
+}
+
 /* Whether a result of up to bits bits is allowed. */
-static bool allows(size_t bits) { return bits <= max_bits; }
+static bool allows(size_t bits) {
+  if (bits <= max_bits)
+    return true;
+  exceeded = true;
+  return false;
+}
 
 static size_t bits_of(const bigint *a) { return (size_t)mp_count_bits(&a->n); }
 
@@ -99,9 +112,7 @@ int bigint_compare(const bigint *a, const bigint *b) {
 
 bool bigint_is_even(const bigint *a) { return mp_iseven(&a->n); }
 
-size_t bigint_bit_length(const bigint *a) {
-  return (size_t)mp_count_bits(&a->n);
-}
+size_t bigint_bit_length(const bigint *a) { return bits_of(a); }
 
 bool bigint_add(bigint *r, const bigint *a, const bigint *b) {
   if (!allows(larger(bits_of(a), bits_of(b))))
@@ -167,11 +178,17 @@ bool bigint_sqrt(bigint *r, const bigint *a) {
 
 bool bigint_from_ascii(bigint *r, const char *s, size_t len, int radix) {
   assert(radix >= 2 && radix <= 36);
+  /* Each digit after the leading ones adds at least floor(log2(radix)). */
   size_t digit_bits = 1;
-  while (((size_t)1 << digit_bits) < (size_t)radix)
+  while (((size_t)2 << digit_bits) <= (size_t)radix)
     digit_bits++;
-  if (len == SIZE_MAX || len > SIZE_MAX / digit_bits ||
-      !allows(len * digit_bits))
+  size_t lead = len > 0 && (s[0] == '+' || s[0] == '-') ? 1 : 0;
+  while (lead < len && s[lead] == '0')
+    lead++;
+  size_t significant = len - lead;
+  if (len == SIZE_MAX ||
+      (significant > 1 && (significant - 1 > SIZE_MAX / digit_bits ||
+                           !allows((significant - 1) * digit_bits + 1))))
     return false;
   char *z = malloc(len + 1);
   if (z == NULL)
@@ -186,7 +203,7 @@ bool bigint_from_ascii(bigint *r, const char *s, size_t len, int radix) {
   mp_err err = mp_read_radix(&r->n, digits, radix);
   free(z);
   assert(err != MP_VAL);
-  return err == MP_OKAY;
+  return finish(err, r);
 }
 
 bool bigint_ascii_length(const bigint *a, int radix, size_t *len) {

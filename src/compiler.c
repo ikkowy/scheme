@@ -16,9 +16,10 @@
 #include <string.h>
 
 /*
- * The compiler works in two passes. The first turns the form into a tree of
- * nodes and resolves every variable, which tells which local variables are
- * captured by closures or assigned. The second generates the code. Both use
+ * The compiler works in three passes. The first turns the form into a tree
+ * of nodes and resolves every variable, which tells which local variables
+ * are assigned. The second analyzes the tree for the variables that
+ * closures capture and for loops. The third generates the code. All use
  * explicit stacks of tasks instead of recursion.
  */
 
@@ -43,6 +44,7 @@ typedef struct binding {
   /* The lambda expression its definition gives it, if any. */
   struct lambda *value;
   bool not_loop; /* found not to name a loop */
+  bool referred; /* in the current pass of the analysis */
 } binding;
 
 struct lambda {
@@ -246,7 +248,6 @@ typedef struct {
   node *node;
   builder *builder;
   context context;
-  builder *inner;
 } gen_task;
 
 /* A file read during the compilation, with where its data came from. */
@@ -299,7 +300,10 @@ static bool grow(void **items, size_t *cap, size_t size, size_t initial) {
   return true;
 }
 
-/* Zeroed memory that lives until the compilation ends. */
+/*
+ * Zeroed memory that lives until the compilation ends, counted toward the
+ * heap. The compiler puts off collections, so none moves an object here.
+ */
 static void *allocate(compiler *c, size_t size) {
   size_t align = sizeof(max_align_t);
   if (size > SIZE_MAX - align)
@@ -308,7 +312,9 @@ static void *allocate(compiler *c, size_t size) {
   arena_chunk *chunk = c->arena;
   if (chunk == NULL || chunk->cap - chunk->used < size) {
     size_t cap = size > 65536 ? size : 65536;
-    chunk = malloc(sizeof(*chunk) + cap);
+    if (cap > SIZE_MAX - sizeof(*chunk))
+      return NULL;
+    chunk = scheme__gc_malloc(c->gc, sizeof(*chunk) + cap);
     if (chunk == NULL)
       return NULL;
     chunk->next = c->arena;
@@ -362,23 +368,6 @@ static scheme_lexer_position car_position(const compiler *c, scheme_value pair,
        find_position(c, item, false, &p)))
     return p;
   return fallback;
-}
-
-/* The length of a proper list; false for other values. */
-static bool list_length(scheme_value v, size_t *out) {
-  size_t n = 0;
-  scheme_value slow = v;
-  while (scheme_is_pair(v)) {
-    v = scheme_cdr(v);
-    n++;
-    if (n % 2 == 0) {
-      slow = scheme_cdr(slow);
-      if (scheme_is_eq(slow, v) && scheme_is_pair(v))
-        return false;
-    }
-  }
-  *out = n;
-  return scheme_is_empty_list(v);
 }
 
 static scheme_value second(scheme_value list) {
@@ -613,6 +602,22 @@ static scheme_status make_immutable(scheme_value datum) {
 }
 
 /*
+ * Whether scope already binds name, among the bindings up to stop. The
+ * search counts as work, since the bindings of a scope may be many.
+ */
+static bool is_bound_in(compiler *c, const lambda *scope, scheme_value name,
+                        const binding *stop) {
+  size_t n = 0;
+  bool found = false;
+  for (const binding *b = scope->bindings; !found && b != stop; b = b->next) {
+    found = scheme_is_eq(b->name, name);
+    n++;
+  }
+  scheme__budget_work(scheme__gc_budget(c->gc), n);
+  return found;
+}
+
+/*
  * Creates a lambda node for the given formals and body, and schedules the
  * body for parsing.
  */
@@ -631,10 +636,8 @@ static scheme_status parse_lambda(compiler *c, lambda *scope,
     scheme_value param = scheme_car(f);
     if (!scheme__is_identifier(param))
       return syntax_error(c, "parameter is not an identifier", form, position);
-    for (binding *b = l->bindings; b != NULL; b = b->next) {
-      if (scheme_is_eq(b->name, param))
-        return syntax_error(c, "duplicate parameter", form, position);
-    }
+    if (is_bound_in(c, l, param, NULL))
+      return syntax_error(c, "duplicate parameter", form, position);
     if (add_binding(c, l, param) == NULL)
       return SCHEME_ERROR_OUT_OF_MEMORY;
     l->params++;
@@ -642,10 +645,8 @@ static scheme_status parse_lambda(compiler *c, lambda *scope,
       return SCHEME_ERROR_RESTRICTION;
   }
   if (scheme__is_identifier(f)) {
-    for (binding *b = l->bindings; b != NULL; b = b->next) {
-      if (scheme_is_eq(b->name, f))
-        return syntax_error(c, "duplicate parameter", form, position);
-    }
+    if (is_bound_in(c, l, f, NULL))
+      return syntax_error(c, "duplicate parameter", form, position);
     if (add_binding(c, l, f) == NULL)
       return SCHEME_ERROR_OUT_OF_MEMORY;
     l->rest = true;
@@ -666,7 +667,7 @@ static scheme_status parse_definition(compiler *c, scheme_value form,
                                       scheme_value *formals, scheme_value *body,
                                       bool *procedure) {
   size_t length;
-  if (!list_length(form, &length) || length < 3)
+  if (!scheme__list_length(form, &length) || length < 3)
     return syntax_error(c, "bad definition", form, position);
   scheme_value target = second(form);
   if (scheme__is_identifier(target)) {
@@ -762,7 +763,7 @@ static scheme_status parse_variable(compiler *c, const parse_task *t) {
 
 static scheme_status parse_assignment(compiler *c, const parse_task *t) {
   size_t length;
-  if (!list_length(t->form, &length) || length != 3 ||
+  if (!scheme__list_length(t->form, &length) || length != 3 ||
       !scheme__is_identifier(second(t->form)))
     return syntax_error(c, "bad assignment", t->form, t->position);
   denotation d;
@@ -859,7 +860,7 @@ static scheme_status unspecified_form(compiler *c, scheme_value *out) {
 static scheme_status list_items(scheme_value list, scheme_value **out,
                                 size_t *count) {
   size_t n;
-  if (!list_length(list, &n))
+  if (!scheme__list_length(list, &n))
     return SCHEME_ERROR_SYNTAX;
   scheme_value *items = malloc((n > 0 ? n : 1) * sizeof(*items));
   if (items == NULL)
@@ -886,7 +887,7 @@ static scheme_status split_bindings(compiler *c, const parse_task *t,
   for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
     size_t m;
     scheme_value b = items[k];
-    if (!list_length(b, &m) || m != 2 ||
+    if (!scheme__list_length(b, &m) || m != 2 ||
         !scheme__is_identifier(scheme_car(b))) {
       s = syntax_error(c, message, b, car_position(c, b, t->position));
       break;
@@ -903,7 +904,7 @@ static scheme_status split_bindings(compiler *c, const parse_task *t,
 static scheme_status rewrite_let(compiler *c, const parse_task *t,
                                  scheme_value *out) {
   size_t length;
-  if (!list_length(t->form, &length) || length < 3)
+  if (!scheme__list_length(t->form, &length) || length < 3)
     return syntax_error(c, "bad let", t->form, t->position);
   scheme_value rest = scheme_cdr(t->form), name = scheme_false();
   if (scheme__is_identifier(scheme_car(rest))) {
@@ -959,8 +960,8 @@ static scheme_status rewrite_let(compiler *c, const parse_task *t,
 static scheme_status rewrite_let_star(compiler *c, const parse_task *t,
                                       scheme_value *out) {
   size_t length, n;
-  if (!list_length(t->form, &length) || length < 3 ||
-      !list_length(second(t->form), &n))
+  if (!scheme__list_length(t->form, &length) || length < 3 ||
+      !scheme__list_length(second(t->form), &n))
     return syntax_error(c, "bad let*", t->form, t->position);
   scheme_value bindings = second(t->form);
   scheme_value body = scheme_cdr(scheme_cdr(t->form));
@@ -982,7 +983,7 @@ static scheme_status rewrite_let_star(compiler *c, const parse_task *t,
 static scheme_status rewrite_letrec(compiler *c, const parse_task *t,
                                     scheme_value *out) {
   size_t length;
-  if (!list_length(t->form, &length) || length < 3)
+  if (!scheme__list_length(t->form, &length) || length < 3)
     return syntax_error(c, "bad letrec", t->form, t->position);
   scheme_value vars, inits, define_id, lambda_id, let_id, body;
   scheme_status s =
@@ -1055,7 +1056,7 @@ static scheme_status rewrite_cond(compiler *c, const parse_task *t,
   for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
     scheme_value clause = clauses[k], body;
     size_t m;
-    if (!list_length(clause, &m) || m == 0) {
+    if (!scheme__list_length(clause, &m) || m == 0) {
       s = syntax_error(c, "bad cond clause", clause, t->position);
       break;
     }
@@ -1087,7 +1088,7 @@ static scheme_status rewrite_cond(compiler *c, const parse_task *t,
 static scheme_status rewrite_case(compiler *c, const parse_task *t,
                                   scheme_value *out) {
   size_t length;
-  if (!list_length(t->form, &length) || length < 2)
+  if (!scheme__list_length(t->form, &length) || length < 2)
     return syntax_error(c, "bad case", t->form, t->position);
   scheme_value *clauses, result, key, if_id, begin_id, quote_id, memv_id;
   size_t n;
@@ -1108,13 +1109,13 @@ static scheme_status rewrite_case(compiler *c, const parse_task *t,
   for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
     scheme_value clause = clauses[k], action, test;
     size_t m, d;
-    if (!list_length(clause, &m) || m < 2) {
+    if (!scheme__list_length(clause, &m) || m < 2) {
       s = syntax_error(c, "bad case clause", clause, t->position);
       break;
     }
     bool is_else = is_aux(c, t->scope, scheme_car(clause), SYM_ELSE);
     if ((is_else && k + 1 != n) ||
-        (!is_else && !list_length(scheme_car(clause), &d))) {
+        (!is_else && !scheme__list_length(scheme_car(clause), &d))) {
       s = syntax_error(c, "bad case clause", clause, t->position);
       break;
     }
@@ -1148,7 +1149,7 @@ static scheme_status rewrite_case(compiler *c, const parse_task *t,
 static scheme_status rewrite_logic(compiler *c, const parse_task *t,
                                    int keyword, scheme_value *out) {
   size_t length;
-  if (!list_length(t->form, &length) ||
+  if (!scheme__list_length(t->form, &length) ||
       ((keyword == KEY_WHEN || keyword == KEY_UNLESS) && length < 3))
     return syntax_error(c,
                         keyword == KEY_AND  ? "bad and"
@@ -1209,9 +1210,9 @@ static scheme_status rewrite_logic(compiler *c, const parse_task *t,
 static scheme_status rewrite_do(compiler *c, const parse_task *t,
                                 scheme_value *out) {
   size_t length, m;
-  if (!list_length(t->form, &length) || length < 3 ||
-      !list_length(second(t->form), &m) ||
-      !list_length(second(scheme_cdr(t->form)), &m) || m == 0)
+  if (!scheme__list_length(t->form, &length) || length < 3 ||
+      !scheme__list_length(second(t->form), &m) ||
+      !scheme__list_length(second(scheme_cdr(t->form)), &m) || m == 0)
     return syntax_error(c, "bad do", t->form, t->position);
   scheme_value *specs;
   size_t n;
@@ -1223,7 +1224,7 @@ static scheme_status rewrite_do(compiler *c, const parse_task *t,
   s = core_named(c, "loop", &loop);
   for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
     scheme_value spec = specs[k], binding;
-    if (!list_length(spec, &m) || m < 2 || m > 3 ||
+    if (!scheme__list_length(spec, &m) || m < 2 || m > 3 ||
         !scheme__is_identifier(scheme_car(spec))) {
       s = syntax_error(c, "bad do", spec, t->position);
       break;
@@ -1298,7 +1299,7 @@ static bool is_quoted(const quasi *q, scheme_value v) {
 /* Whether form is (keyword x) for the keyword or auxiliary name. */
 static bool is_tagged(const quasi *q, scheme_value form, int which) {
   size_t n;
-  if (!scheme_is_pair(form) || !list_length(form, &n) || n != 2)
+  if (!scheme_is_pair(form) || !scheme__list_length(form, &n) || n != 2)
     return false;
   scheme_value head = scheme_car(form);
   if (which < KEY_COUNT)
@@ -1426,14 +1427,20 @@ static scheme_status qq_step(quasi *q, qq_task t) {
 static scheme_status rewrite_quasiquote(compiler *c, const parse_task *t,
                                         scheme_value *out) {
   size_t length;
-  if (!list_length(t->form, &length) || length != 2)
+  bool acyclic = false;
+  scheme_status s = scheme__check_acyclic(c->gc, t->form, &acyclic);
+  if (s != SCHEME_OK)
+    return s;
+  if (!acyclic || !scheme__list_length(t->form, &length) || length != 2)
     return syntax_error(c, "bad quasiquotation", t->form, t->position);
   quasi q = {c, t->scope, NULL, 0, 0, {{NULL, 0, NULL}, 0}, scheme_false()};
   scheme__rooted_init(c->gc, &q.values);
-  scheme_status s = core(c, KEY_QUOTE, &q.quote_id);
+  s = core(c, KEY_QUOTE, &q.quote_id);
   if (s == SCHEME_OK && !push_qq(&q, QQ_EXPAND, second(t->form), 1))
     s = SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme__budget *budget = scheme__gc_budget(c->gc);
   while (s == SCHEME_OK && q.count > 0) {
+    scheme__budget_work(budget, 1);
     qq_task task = q.tasks[--q.count];
     s = qq_step(&q, task);
   }
@@ -1684,7 +1691,7 @@ static scheme_status library_name(compiler *c, scheme_value name,
                                   scheme_lexer_position position,
                                   scheme_value *out) {
   size_t n;
-  if (!list_length(name, &n) || n == 0)
+  if (!scheme__list_length(name, &n) || n == 0)
     return syntax_error(c, "bad library name", name, position);
   for (scheme_value l = name; scheme_is_pair(l); l = scheme_cdr(l)) {
     scheme_value part = scheme_car(l);
@@ -1846,7 +1853,7 @@ static scheme_status evaluate_requirement(compiler *c, scheme_value form,
       if (scheme__is_identifier(next)) {
         value = has_feature(next);
         have = true;
-      } else if (!list_length(next, &n) || n == 0) {
+      } else if (!scheme__list_length(next, &n) || n == 0) {
         s = syntax_error(c, "bad feature requirement", form, position);
       } else if (has_name(scheme_car(next), "library") && n == 2) {
         scheme_value name;
@@ -1906,13 +1913,13 @@ static scheme_status choose_clause(compiler *c, scheme_value form,
                                    scheme_lexer_position position,
                                    scheme_value *out) {
   size_t n;
-  if (!list_length(form, &n))
+  if (!scheme__list_length(form, &n))
     return syntax_error(c, "bad cond-expand", form, position);
   *out = scheme_empty_list();
   for (scheme_value l = scheme_cdr(form); scheme_is_pair(l);
        l = scheme_cdr(l)) {
     scheme_value clause = scheme_car(l);
-    if (!list_length(clause, &n) || n == 0)
+    if (!scheme__list_length(clause, &n) || n == 0)
       return syntax_error(c, "bad cond-expand clause", clause, position);
     bool holds = true;
     if (!has_name(scheme_car(clause), "else")) {
@@ -1949,7 +1956,7 @@ typedef struct {
 static int modifier_of(const compiler *c, scheme_value set) {
   size_t n;
   if (!scheme_is_pair(set) || !scheme__is_identifier(scheme_car(set)) ||
-      !list_length(set, &n) || n < 2 || !scheme_is_pair(second(set)))
+      !scheme__list_length(set, &n) || n < 2 || !scheme_is_pair(second(set)))
     return -1;
   scheme_value head = scheme__identifier_symbol(scheme_car(set));
   for (int k = SYM_ONLY; k <= SYM_RENAME; k++) {
@@ -2018,7 +2025,7 @@ static scheme_status modify(compiler *c, scheme_value modifier, int kind,
     scheme_value from = scheme_car(l), to = scheme_false();
     size_t m;
     if (kind == SYM_RENAME) {
-      if (!list_length(from, &m) || m != 2 ||
+      if (!scheme__list_length(from, &m) || m != 2 ||
           !scheme__is_identifier(second(from))) {
         s = syntax_error(c, "bad import set", modifier, position);
         break;
@@ -2168,7 +2175,7 @@ static scheme_status parse_import(compiler *c, const parse_task *t) {
 /* (define-library name declaration ...) */
 static scheme_status parse_define_library(compiler *c, const parse_task *t) {
   size_t length;
-  if (!list_length(t->form, &length) || length < 2)
+  if (!scheme__list_length(t->form, &length) || length < 2)
     return syntax_error(c, "bad library definition", t->form, t->position);
   scheme_value name, env, record;
   scheme_status s = library_name(c, second(t->form), t->position, &name);
@@ -2207,7 +2214,7 @@ static scheme_status add_exports(compiler *c, scheme_value record,
     scheme_status s = SCHEME_OK;
     if (scheme__is_identifier(spec)) {
       entry = scheme__identifier_symbol(spec);
-    } else if (list_length(spec, &n) && n == 3 &&
+    } else if (scheme__list_length(spec, &n) && n == 3 &&
                has_name(scheme_car(spec), "rename") &&
                scheme__is_identifier(second(spec)) &&
                scheme__is_identifier(second(scheme_cdr(spec)))) {
@@ -2257,7 +2264,7 @@ static scheme_status parse_library(compiler *c, const parse_task *t) {
   scheme_value decl = scheme_car(decls), rest = scheme_cdr(decls);
   scheme_lexer_position position = car_position(c, decls, t->position);
   size_t n;
-  if (!list_length(decl, &n) || n == 0 ||
+  if (!scheme__list_length(decl, &n) || n == 0 ||
       !scheme__is_identifier(scheme_car(decl)))
     return syntax_error(c, "bad library declaration", decl, position);
   scheme_value head = scheme_car(decl), more, *items = NULL;
@@ -2363,10 +2370,14 @@ static bool is_same_binding(void *context, scheme_value id, scheme_value macro,
 static scheme_status expand(compiler *c, lambda *scope, scheme_value macro,
                             scheme_value form, scheme_lexer_position position,
                             scheme_value *out) {
+  /* Each expansion is a step, so that endless expansion ends. */
+  scheme_status s = scheme__budget_step(scheme__gc_budget(c->gc));
+  if (s != SCHEME_OK)
+    return s;
   use_site u = {c, scope};
   scheme__expander e = {c->gc, &c->keep, is_same_binding,
                         &u,    NULL,     scheme_false()};
-  scheme_status s = scheme__expand(&e, macro, form, out);
+  s = scheme__expand(&e, macro, form, out);
   if (s == SCHEME_ERROR_SYNTAX)
     return syntax_error(c, e.message, e.culprit, position);
   return s;
@@ -2397,7 +2408,7 @@ static scheme_status make_macro(compiler *c, lambda *use, lambda *scope,
 /* Checks (define-syntax name spec). */
 static bool is_syntax_definition(scheme_value form) {
   size_t length;
-  return list_length(form, &length) && length == 3 &&
+  return scheme__list_length(form, &length) && length == 3 &&
          scheme__is_identifier(second(form));
 }
 
@@ -2445,8 +2456,8 @@ static scheme_status define_local_syntax(compiler *c, lambda *l,
 static scheme_status parse_syntax_binding(compiler *c, const parse_task *t,
                                           bool recursive) {
   size_t length, n;
-  if (!list_length(t->form, &length) || length < 3 ||
-      !list_length(second(t->form), &n))
+  if (!scheme__list_length(t->form, &length) || length < 3 ||
+      !scheme__list_length(second(t->form), &n))
     return syntax_error(c, recursive ? "bad letrec-syntax" : "bad let-syntax",
                         t->form, t->position);
   lambda *l = new_lambda(c, t->scope, scheme_false());
@@ -2462,13 +2473,11 @@ static scheme_status parse_syntax_binding(compiler *c, const parse_task *t,
        b = scheme_cdr(b)) {
     scheme_value spec = scheme_car(b), macro;
     size_t m;
-    if (!list_length(spec, &m) || m != 2 ||
+    if (!scheme__list_length(spec, &m) || m != 2 ||
         !scheme__is_identifier(scheme_car(spec)))
       return syntax_error(c, "bad syntax binding", spec, t->position);
-    for (binding *other = l->bindings; other != NULL; other = other->next) {
-      if (scheme_is_eq(other->name, scheme_car(spec)))
-        return syntax_error(c, "duplicate definition", spec, t->position);
-    }
+    if (is_bound_in(c, l, scheme_car(spec), NULL))
+      return syntax_error(c, "duplicate definition", spec, t->position);
     s = make_macro(c, scope, scope, scheme_car(spec), second(spec), t->position,
                    &macro);
     if (s == SCHEME_OK &&
@@ -2485,7 +2494,7 @@ static scheme_status parse_syntax_binding(compiler *c, const parse_task *t,
 /* (syntax-error message irritant ...) reports an error at expansion. */
 static scheme_status user_syntax_error(compiler *c, const parse_task *t) {
   size_t length;
-  if (!list_length(t->form, &length) || length < 2 ||
+  if (!scheme__list_length(t->form, &length) || length < 2 ||
       !scheme_is_string(second(t->form)))
     return syntax_error(c, "bad syntax-error", t->form, t->position);
   scheme_value irritants = scheme_cdr(scheme_cdr(t->form));
@@ -2537,7 +2546,7 @@ static scheme_status parse_expression(compiler *c, const parse_task *task) {
       return parse_constant(c, t, form);
 
     size_t length;
-    bool proper = list_length(form, &length);
+    bool proper = scheme__list_length(form, &length);
     int keyword = head_of(c, t->scope, form, &macro);
     scheme_status s;
     switch (keyword) {
@@ -2642,7 +2651,7 @@ static scheme_status parse_toplevel(compiler *c, const parse_task *task) {
       continue;
     case KEY_IMPORT: {
       size_t length;
-      if (!list_length(copy.form, &length) || length < 2)
+      if (!scheme__list_length(copy.form, &length) || length < 2)
         return syntax_error(c, "bad import", copy.form, copy.position);
       return push_parse(c, PARSE_IMPORT, scheme_cdr(copy.form), copy.position,
                         copy.scope, copy.dest, scheme_false());
@@ -2655,7 +2664,7 @@ static scheme_status parse_toplevel(compiler *c, const parse_task *task) {
       return parse_global_syntax(c, &copy);
     case KEY_BEGIN: {
       size_t length;
-      if (!list_length(copy.form, &length))
+      if (!scheme__list_length(copy.form, &length))
         return syntax_error(c, "bad sequence", copy.form, copy.position);
       node *n;
       if (length == 1) {
@@ -2702,10 +2711,8 @@ static scheme_status define_in_body(compiler *c, lambda *l, int keyword,
     name = second(form);
   if (s != SCHEME_OK)
     return s;
-  for (binding *b = l->bindings; b != first_local; b = b->next) {
-    if (scheme_is_eq(b->name, name))
-      return syntax_error(c, "duplicate definition", form, position);
-  }
+  if (is_bound_in(c, l, name, first_local))
+    return syntax_error(c, "duplicate definition", form, position);
   *out = NULL;
   if (keyword == KEY_DEFINE_SYNTAX)
     return define_local_syntax(c, l, form, position);
@@ -2733,7 +2740,10 @@ static scheme_status flatten_body(compiler *c, const parse_task *t,
   scheme_value *pending = NULL; /* the rest of each enclosing list */
   size_t depth = 0, pending_cap = 0;
   scheme_value list = t->form;
-  scheme_status s = SCHEME_OK;
+  size_t length;
+  scheme_status s = scheme__list_length(list, &length)
+                        ? SCHEME_OK
+                        : syntax_error(c, "bad body", t->form, t->position);
   while (s == SCHEME_OK) {
     if (!scheme_is_pair(list)) {
       if (!scheme_is_empty_list(list)) {
@@ -2763,6 +2773,11 @@ static scheme_status flatten_body(compiler *c, const parse_task *t,
     }
     if (s != SCHEME_OK)
       break;
+    size_t length;
+    if (keyword == KEY_BEGIN && !scheme__list_length(form, &length)) {
+      s = syntax_error(c, "bad begin", form, position);
+      break;
+    }
     if (keyword == KEY_BEGIN) {
       if (depth == pending_cap &&
           !grow((void **)&pending, &pending_cap, sizeof(*pending), 8)) {
@@ -2915,7 +2930,9 @@ typedef struct {
   analysis_task *tasks;
   size_t count;
   size_t cap;
-  bool demoted; /* a lambda turned out not to be a loop */
+  /* A lambda turned out not to be a loop, or a variable to name one. */
+  bool demoted;
+  scheme__budget *budget; /* its tasks are work */
 } analysis;
 
 static scheme_status push_analysis(analysis *a, node *n, lambda *scope,
@@ -3014,7 +3031,9 @@ static scheme_status analyze_loop_call(analysis *a, const analysis_task *t) {
 static scheme_status analyze_pass(analysis *a, lambda *top) {
   top->home = top;
   scheme_status s = push_analysis(a, top->body, top, top);
-  while (s == SCHEME_OK && a->count > 0) {
+  while (s == SCHEME_OK && a->count > 0 &&
+         (s = scheme__budget_due(a->budget)) == SCHEME_OK) {
+    scheme__budget_work(a->budget, 1);
     analysis_task t = a->tasks[--a->count];
     node *n = t.node;
     n->self = false;
@@ -3022,6 +3041,7 @@ static scheme_status analyze_pass(analysis *a, lambda *top) {
     switch (n->kind) {
     case NODE_LOCAL: {
       binding *b = n->binding;
+      b->referred = true;
       if (b->value != NULL && may_loop(b->value))
         demote(a, b);
       else if (scheme__compiler_optimizes && t.scope->home->self == b &&
@@ -3033,9 +3053,13 @@ static scheme_status analyze_pass(analysis *a, lambda *top) {
     }
     case NODE_SET_LOCAL: {
       binding *b = n->binding;
-      if (b->defined && !b->assigned && n->items[0]->kind == NODE_LAMBDA) {
+      if (b->defined && !b->assigned && n->items[0]->kind == NODE_LAMBDA &&
+          b->value == NULL) {
         b->value = n->items[0]->lambda;
         b->value->self = b;
+        /* Earlier references took it for no loop; the next pass knows. */
+        if (b->referred)
+          a->demoted = true;
       }
       s = refer(t.scope, b);
       /* The body of a loop is analyzed where it is entered. */
@@ -3092,7 +3116,7 @@ static scheme_status analyze_pass(analysis *a, lambda *top) {
  * until none finds that a lambda it took for a loop is none.
  */
 static scheme_status analyze(compiler *c, lambda *top) {
-  analysis a = {NULL, 0, 0, true};
+  analysis a = {NULL, 0, 0, true, scheme__gc_budget(c->gc)};
   scheme_status s = SCHEME_OK;
   while (s == SCHEME_OK && a.demoted) {
     a.demoted = false;
@@ -3101,8 +3125,10 @@ static scheme_status analyze(compiler *c, lambda *top) {
       l->free_count = 0;
       l->entered = false;
       l->home = NULL;
-      for (binding *b = l->bindings; b != NULL; b = b->next)
+      for (binding *b = l->bindings; b != NULL; b = b->next) {
         b->captured = false;
+        b->referred = false;
+      }
     }
     s = analyze_pass(&a, top);
     for (lambda *l = c->lambdas; s == SCHEME_OK && l != NULL;
@@ -3251,7 +3277,8 @@ static scheme_status emit_location(builder *b, const binding *v) {
       return emit(b, SCHEME__OP_FREE, k, 1);
   }
   assert(!"free variable not captured");
-  return SCHEME_ERROR_SYNTAX;
+  /* Not a syntax error, which would need a message from the compiler. */
+  return SCHEME_ERROR_RESTRICTION;
 }
 
 static scheme_status emit_load(builder *b, const binding *v,
@@ -3300,11 +3327,11 @@ static bool has_constant_operand(const node *n) {
 }
 
 static scheme_status push_gen(compiler *c, gen_kind kind, node *n, builder *b,
-                              context ctx, builder *inner) {
+                              context ctx) {
   if (c->gen_count == c->gen_cap &&
       !grow((void **)&c->gen_tasks, &c->gen_cap, sizeof(*c->gen_tasks), 64))
     return SCHEME_ERROR_OUT_OF_MEMORY;
-  c->gen_tasks[c->gen_count++] = (gen_task){kind, n, b, ctx, inner};
+  c->gen_tasks[c->gen_count++] = (gen_task){kind, n, b, ctx};
   return SCHEME_OK;
 }
 
@@ -3359,13 +3386,13 @@ static scheme_status gen_loop_start(compiler *c, node *n, builder *b,
   lambda *l = n->lambda;
   scheme_status s = place_variables(n, b, l);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_LOOP_END, n, b, ctx, NULL);
+    s = push_gen(c, GEN_LOOP_END, n, b, ctx);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx, NULL);
+    s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_LOOP_HEAD, n, b, ctx, NULL);
+    s = push_gen(c, GEN_LOOP_HEAD, n, b, ctx);
   for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
-    s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE, NULL);
+    s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE);
   return s;
 }
 
@@ -3389,11 +3416,11 @@ static scheme_status gen_let_start(compiler *c, node *n, builder *b,
   lambda *l = n->items[0]->lambda;
   scheme_status s = place_variables(n, b, l);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx, NULL);
+    s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_LET_BIND, n, b, ctx, NULL);
+    s = push_gen(c, GEN_LET_BIND, n, b, ctx);
   for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
-    s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE, NULL);
+    s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE);
   return s;
 }
 
@@ -3412,9 +3439,9 @@ static scheme_status gen_lambda_start(compiler *c, node *n, builder *b,
                v->slot, 0);
   }
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_LAMBDA_DONE, n, b, ctx, inner);
+    s = push_gen(c, GEN_LAMBDA_DONE, n, b, ctx);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_EXPRESSION, l->body, inner, CONTEXT_TAIL, NULL);
+    s = push_gen(c, GEN_EXPRESSION, l->body, inner, CONTEXT_TAIL);
   return s;
 }
 
@@ -3497,27 +3524,24 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     /* Fall through. */
   case NODE_SET_GLOBAL:
   case NODE_DEFINE_GLOBAL:
-    if ((s = push_gen(c, GEN_SET_DONE, n, b, ctx, NULL)) != SCHEME_OK)
+    if ((s = push_gen(c, GEN_SET_DONE, n, b, ctx)) != SCHEME_OK)
       return s;
-    return push_gen(c, GEN_EXPRESSION, n->items[0], b, CONTEXT_VALUE, NULL);
+    return push_gen(c, GEN_EXPRESSION, n->items[0], b, CONTEXT_VALUE);
   case NODE_IF:
-    if ((s = push_gen(c, GEN_IF_DONE, n, b, ctx, NULL)) != SCHEME_OK)
+    if ((s = push_gen(c, GEN_IF_DONE, n, b, ctx)) != SCHEME_OK)
       return s;
-    if (n->items[2] != NULL && (s = push_gen(c, GEN_EXPRESSION, n->items[2], b,
-                                             ctx, NULL)) != SCHEME_OK)
+    if (n->items[2] != NULL &&
+        (s = push_gen(c, GEN_EXPRESSION, n->items[2], b, ctx)) != SCHEME_OK)
       return s;
-    if ((s = push_gen(c, GEN_IF_CONSEQUENT_DONE, n, b, ctx, NULL)) !=
-            SCHEME_OK ||
-        (s = push_gen(c, GEN_EXPRESSION, n->items[1], b, ctx, NULL)) !=
-            SCHEME_OK ||
-        (s = push_gen(c, GEN_IF_TEST_DONE, n, b, ctx, NULL)) != SCHEME_OK)
+    if ((s = push_gen(c, GEN_IF_CONSEQUENT_DONE, n, b, ctx)) != SCHEME_OK ||
+        (s = push_gen(c, GEN_EXPRESSION, n->items[1], b, ctx)) != SCHEME_OK ||
+        (s = push_gen(c, GEN_IF_TEST_DONE, n, b, ctx)) != SCHEME_OK)
       return s;
-    return push_gen(c, GEN_EXPRESSION, n->items[0], b, CONTEXT_VALUE, NULL);
+    return push_gen(c, GEN_EXPRESSION, n->items[0], b, CONTEXT_VALUE);
   case NODE_SEQUENCE:
     for (size_t k = n->count; k-- > 0;) {
       context item = k + 1 == n->count ? ctx : CONTEXT_EFFECT;
-      if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, item, NULL)) !=
-          SCHEME_OK)
+      if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, item)) != SCHEME_OK)
         return s;
     }
     return SCHEME_OK;
@@ -3525,11 +3549,11 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     if (n->loop == LOOP_ENTER)
       return gen_loop_start(c, n, b, ctx);
     if (n->loop == LOOP_JUMP) {
-      if ((s = push_gen(c, GEN_LOOP_JUMP, n, b, ctx, NULL)) != SCHEME_OK)
+      if ((s = push_gen(c, GEN_LOOP_JUMP, n, b, ctx)) != SCHEME_OK)
         return s;
       for (size_t k = n->count; k-- > 1;) {
-        if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE,
-                          NULL)) != SCHEME_OK)
+        if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE)) !=
+            SCHEME_OK)
           return s;
       }
       return SCHEME_OK;
@@ -3537,13 +3561,13 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     if (is_let(n))
       return gen_let_start(c, n, b, ctx);
     if (inline_op(n) >= 0) {
-      if ((s = push_gen(c, GEN_INLINE_DONE, n, b, ctx, NULL)) != SCHEME_OK)
+      if ((s = push_gen(c, GEN_INLINE_DONE, n, b, ctx)) != SCHEME_OK)
         return s;
       /* A constant operand goes into the instruction. */
       size_t last = has_constant_operand(n) ? n->count - 1 : n->count;
       for (size_t k = last; k-- > 1;) {
-        if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE,
-                          NULL)) != SCHEME_OK)
+        if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE)) !=
+            SCHEME_OK)
           return s;
       }
       return SCHEME_OK;
@@ -3551,11 +3575,11 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     if (ctx != CONTEXT_TAIL &&
         (s = emit(b, SCHEME__OP_FRAME, 0, 3)) != SCHEME_OK)
       return s;
-    if ((s = push_gen(c, GEN_CALL_DONE, n, b, ctx, NULL)) != SCHEME_OK)
+    if ((s = push_gen(c, GEN_CALL_DONE, n, b, ctx)) != SCHEME_OK)
       return s;
     for (size_t k = n->count; k-- > 0;) {
-      if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE,
-                        NULL)) != SCHEME_OK)
+      if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE)) !=
+          SCHEME_OK)
         return s;
     }
     return SCHEME_OK;
@@ -3678,7 +3702,7 @@ static scheme_status generate(compiler *c, lambda *top, scheme_value *out) {
   builder *b;
   scheme_status s = new_builder(c, top, &b);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_EXPRESSION, top->body, b, CONTEXT_TAIL, NULL);
+    s = push_gen(c, GEN_EXPRESSION, top->body, b, CONTEXT_TAIL);
   while (s == SCHEME_OK && c->gen_count > 0) {
     gen_task t = c->gen_tasks[--c->gen_count];
     s = gen_step(c, &t);
@@ -3763,7 +3787,7 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
     free(l->free);
   while (c.arena != NULL) {
     arena_chunk *next = c.arena->next;
-    free(c.arena);
+    scheme__gc_release(gc, c.arena, sizeof(*c.arena) + c.arena->cap);
     c.arena = next;
   }
   while (c.files != NULL) {

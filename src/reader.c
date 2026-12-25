@@ -339,7 +339,7 @@ static bool visit(walk *w, scheme_value v) {
 
 /* Replaces all placeholders in datum, which may contain cycles. */
 static scheme_status patch(reader *r, scheme_value datum) {
-  walk w = {NULL, 0, 0, idmap_new()};
+  walk w = {NULL, 0, 0, idmap_new_counted(scheme__gc_counter(r->gc))};
   bool ok = w.visited != NULL && visit(&w, datum);
   while (ok && w.depth > 0) {
     scheme_value v = w.items[--w.depth];
@@ -657,8 +657,8 @@ scheme_status scheme_read(scheme_gc *gc, scheme_value port,
   r.label_root = (scheme__gc_root){NULL, 0, NULL};
   scheme__gc_push_root(gc, &r.frame_root);
   scheme__gc_push_root(gc, &r.label_root);
-  r.label_index = idmap_new();
-  r.placeholders = idmap_new();
+  r.label_index = idmap_new_counted(scheme__gc_counter(gc));
+  r.placeholders = idmap_new_counted(scheme__gc_counter(gc));
   if (map != NULL)
     r.positions = idmap_new();
   if (r.label_index == NULL || r.placeholders == NULL ||

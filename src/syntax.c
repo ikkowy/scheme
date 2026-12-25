@@ -57,6 +57,8 @@ typedef struct {
 
 static bool plain_push(plain_stack *s, scheme_value v) {
   if (s->depth == s->cap) {
+    if (s->cap > SIZE_MAX / 2 / sizeof(*s->items))
+      return false;
     size_t cap = s->cap != 0 ? s->cap * 2 : 64;
     scheme_value *items = realloc(s->items, cap * sizeof(*items));
     if (items == NULL)
@@ -100,7 +102,7 @@ scheme_status scheme__syntax_to_datum(scheme_gc *gc, scheme__rooted *keep,
     return SCHEME_OK;
   }
   /* First the compound objects, which may share structure or cycle. */
-  idmap *copies = idmap_new();
+  idmap *copies = idmap_new_counted(scheme__gc_counter(gc));
   plain_stack todo = {NULL, 0, 0}, objects = {NULL, 0, 0};
   bool ok = copies != NULL && plain_push(&todo, datum);
   bool renamed = false;
@@ -242,6 +244,45 @@ static scheme_status vector_list(scheme__expander *e, scheme_value v,
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
+scheme_status scheme__check_acyclic(scheme_gc *gc, scheme_value form,
+                                    bool *acyclic) {
+  enum { OPEN = 1, CLOSED = 2 };
+  *acyclic = true;
+  if (!is_compound(form))
+    return SCHEME_OK;
+  idmap *state = idmap_new_counted(scheme__gc_counter(gc));
+  plain_stack todo = {NULL, 0, 0};
+  /* A compound object is pushed twice: to enter it and, below, to leave. */
+  bool ok = state != NULL && plain_push(&todo, form) &&
+            plain_push(&todo, scheme_false());
+  while (ok && *acyclic && todo.depth > 0) {
+    bool leaving = !scheme_is_false(todo.items[--todo.depth]);
+    scheme_value v = todo.items[--todo.depth];
+    uintptr_t found;
+    if (leaving) {
+      ok = idmap_put(state, v, CLOSED);
+      continue;
+    }
+    if (idmap_get(state, v, &found)) {
+      *acyclic = found == CLOSED;
+      continue;
+    }
+    ok = idmap_put(state, v, OPEN) && plain_push(&todo, v) &&
+         plain_push(&todo, scheme_true());
+    size_t n = scheme_is_pair(v) ? 2 : scheme_vector_length(v);
+    for (size_t k = 0; ok && k < n; k++) {
+      scheme_value item = scheme_is_pair(v)
+                              ? (k == 0 ? scheme_car(v) : scheme_cdr(v))
+                              : scheme_vector_ref(v, k);
+      if (is_compound(item))
+        ok = plain_push(&todo, item) && plain_push(&todo, scheme_false());
+    }
+  }
+  free(todo.items);
+  idmap_free(state);
+  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
 /* Checks that every ellipsis of a pattern follows a subpattern. */
 static scheme_status check_pattern(const rules_context *rc,
                                    scheme_value pattern) {
@@ -304,7 +345,10 @@ scheme_status scheme__make_syntax_rules(scheme__expander *e, scheme_value spec,
   for (scheme_value l = rules; s == SCHEME_OK && scheme_is_pair(l);
        l = scheme_cdr(l)) {
     scheme_value rule = scheme_car(l);
-    if (!scheme__list_length(rule, &n) || n != 2 ||
+    bool acyclic;
+    if ((s = scheme__check_acyclic(e->gc, rule, &acyclic)) != SCHEME_OK)
+      break;
+    if (!acyclic || !scheme__list_length(rule, &n) || n != 2 ||
         !scheme_is_pair(scheme_car(rule)))
       return fail(e, "bad syntax rule", rule);
     s = check_pattern(&rc, scheme_cdr(scheme_car(rule)));
@@ -437,11 +481,29 @@ static bool bind(scheme_gc *gc, scheme__rooted *values, scheme_value var,
 }
 
 /* The number of pairs a value starts with. */
+/* The pairs of an acyclic list, which may be improper. */
 static size_t pair_count(scheme_value v) {
   size_t n = 0;
   for (; scheme_is_pair(v); v = scheme_cdr(v))
     n++;
   return n;
+}
+
+/* Like pair_count(), but false for a circular list. */
+static bool count_pairs(scheme_value v, size_t *out) {
+  size_t n = 0;
+  scheme_value slow = v;
+  while (scheme_is_pair(v)) {
+    v = scheme_cdr(v);
+    n++;
+    if (n % 2 == 0) {
+      slow = scheme_cdr(slow);
+      if (scheme_is_eq(slow, v) && scheme_is_pair(v))
+        return false;
+    }
+  }
+  *out = n;
+  return true;
 }
 
 static scheme_value drop(scheme_value v, size_t n) {
@@ -539,8 +601,9 @@ static scheme_status match_step(const rules_context *rc, match_stack *st,
   if (scheme_is_pair(scheme_cdr(p)) &&
       is_ellipsis(rc, scheme_car(scheme_cdr(p)))) {
     scheme_value rest = scheme_cdr(scheme_cdr(p));
-    size_t after = pair_count(rest), available = pair_count(f);
-    if (available < after) {
+    /* The pattern is acyclic, but the form need not be. */
+    size_t after = pair_count(rest), available;
+    if (!count_pairs(f, &available) || available < after) {
       *matched = false;
       return SCHEME_OK;
     }
@@ -581,7 +644,9 @@ static scheme_status match(const rules_context *rc, scheme_value pattern,
                             push_match(&st, M_MATCH, pattern, form)
                         ? SCHEME_OK
                         : SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme__budget *budget = scheme__gc_budget(rc->e->gc);
   while (s == SCHEME_OK && matched && st.depth > 0) {
+    scheme__budget_work(budget, 1);
     match_task t = st.items[--st.depth];
     s = match_step(rc, &st, &values, t, &matched);
   }
@@ -879,14 +944,19 @@ static scheme_status instantiate(const rules_context *rc, scheme_value tmpl,
                                  scheme_value bindings, scheme_value *out) {
   scheme__rooted values;
   scheme__rooted_init(rc->e->gc, &values);
-  builder b = {rc, {NULL, 0, 0}, &values, idmap_new()};
+  builder b = {rc,
+               {NULL, 0, 0},
+               &values,
+               idmap_new_counted(scheme__gc_counter(rc->e->gc))};
   scheme_status s =
       b.renames != NULL &&
               push_build(&b.st, (build_task){T_EXPAND, tmpl, bindings, 0, false,
                                              false})
           ? SCHEME_OK
           : SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme__budget *budget = scheme__gc_budget(rc->e->gc);
   while (s == SCHEME_OK && b.st.depth > 0) {
+    scheme__budget_work(budget, 1);
     build_task t = b.st.items[--b.st.depth];
     s = build_step(&b, &t);
   }

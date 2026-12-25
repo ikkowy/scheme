@@ -54,13 +54,22 @@ scheme_status scheme__report_raised(scheme_gc *gc, scheme_value port,
   if (s == SCHEME_OK)
     s = scheme_write(gc, scheme_error_object_message(obj), port,
                      SCHEME_DISPLAY);
-  scheme_value l = scheme_error_object_irritants(obj);
+  /* The program may have made the list circular; it ends at the cycle. */
+  scheme_value l = scheme_error_object_irritants(obj), slow = l;
   SCHEME_GC_PROTECT(gc, l);
-  for (; s == SCHEME_OK && scheme_is_pair(l); l = scheme_cdr(l)) {
+  SCHEME_GC_PROTECT(gc, slow);
+  for (size_t k = 1; s == SCHEME_OK && scheme_is_pair(l); k++) {
     s = scheme__report_text(gc, port, " ");
     if (s == SCHEME_OK)
       s = scheme_write(gc, scheme_car(l), port, SCHEME_WRITE);
+    l = scheme_cdr(l);
+    if (k % 2 == 0) {
+      slow = scheme_cdr(slow);
+      if (scheme_is_eq(slow, l))
+        break;
+    }
   }
+  SCHEME_GC_UNPROTECT(gc, slow);
   SCHEME_GC_UNPROTECT(gc, l);
   SCHEME_GC_UNPROTECT(gc, obj);
   return s;

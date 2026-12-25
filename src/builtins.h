@@ -16,6 +16,22 @@ typedef struct {
   size_t max_args;
 } scheme__builtin;
 
+/** Defines a primitive with the parameters of scheme_primitive_fn. */
+#define SCHEME__PRIMITIVE(name)                                                \
+  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
+                            scheme_value *result)
+
+/** Defines a primitive of one argument that tells whether test() holds. */
+#define SCHEME__PREDICATE(name, test)                                          \
+  SCHEME__PRIMITIVE(name) {                                                    \
+    *result = scheme_make_boolean(test(args[0]));                              \
+    return SCHEME_OK;                                                          \
+  }
+
+static inline scheme_status scheme__out_of_memory_unless(bool ok) {
+  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
 extern const scheme__builtin scheme__base_builtins[];
 extern const size_t scheme__base_builtin_count;
 extern const scheme__builtin scheme__number_builtins[];
@@ -49,6 +65,11 @@ typedef enum {
 } scheme__vm_register;
 
 scheme_gc *scheme__vm_gc(scheme_vm *vm);
+
+/** Notes work of the running primitive; see scheme__budget_work(). */
+static inline void scheme__vm_work(scheme_vm *vm, size_t amount) {
+  scheme__budget_work(scheme__gc_budget(scheme__vm_gc(vm)), amount);
+}
 
 /** The data of the running primitive. */
 void *scheme__vm_primitive_data(scheme_vm *vm);
@@ -130,9 +151,6 @@ static inline scheme_status scheme__mutable(scheme_vm *vm, scheme_value v,
              ? scheme__vm_bad_argument(vm, index, SCHEME_ERROR_IMMUTABLE)
              : SCHEME_OK;
 }
-
-/** The length of a proper list, false for other values. */
-bool scheme__list_length(scheme_value v, size_t *out);
 
 /** Builds a list of count values from an array of roots. */
 bool scheme__list_from(scheme_gc *gc, const scheme_value *values, size_t count,

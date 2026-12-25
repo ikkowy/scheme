@@ -29,8 +29,13 @@ static scheme_status check(scheme_value v, unsigned direction, bool binary) {
   return p->open ? SCHEME_OK : SCHEME_ERROR_CLOSED_PORT;
 }
 
-/* Makes room for extra bytes after len, dropping consumed input first. */
-static bool reserve(scheme_gc *gc, scheme__port *p, size_t extra) {
+/*
+ * Makes room for extra bytes after len, dropping consumed input first. With
+ * may_collect set, it may collect garbage to stay within the memory limit,
+ * which moves objects other than the port.
+ */
+static bool reserve(scheme_gc *gc, scheme__port *p, size_t extra,
+                    bool may_collect) {
   if (p->cap - p->len >= extra)
     return true;
   if (p->pos > 0) {
@@ -46,8 +51,17 @@ static bool reserve(scheme_gc *gc, scheme__port *p, size_t extra) {
       return false;
     cap *= 2;
   }
-  /* Collecting here would move the port. */
-  if (!scheme__gc_try_account(gc, cap - p->cap))
+  bool counted;
+  if (may_collect) {
+    /* The port does not move, but a collection frees it unless rooted. */
+    scheme_value port = scheme__value_of(&p->header);
+    SCHEME_GC_PROTECT(gc, port);
+    counted = scheme__gc_charge(gc, cap - p->cap);
+    SCHEME_GC_UNPROTECT(gc, port);
+  } else {
+    counted = scheme__gc_try_account(gc, cap - p->cap);
+  }
+  if (!counted)
     return false;
   uint8_t *buffer = realloc(p->buffer, cap);
   if (buffer == NULL) {
@@ -66,7 +80,8 @@ static scheme_status fill(scheme_gc *gc, scheme__port *p, bool *eof) {
     *eof = true;
     return SCHEME_OK;
   }
-  if (p->cap - p->len < BUFFER_SIZE / 4 && !reserve(gc, p, BUFFER_SIZE))
+  /* Readers may hold pointers into objects while they fill. */
+  if (p->cap - p->len < BUFFER_SIZE / 4 && !reserve(gc, p, BUFFER_SIZE, false))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   size_t count = 0;
   if (!p->ops->read(p->state, p->buffer + p->len, p->cap - p->len, &count))
@@ -96,7 +111,7 @@ static scheme_status put_bytes(scheme_gc *gc, scheme__port *p,
     if (n >= BUFFER_SIZE)
       return p->ops->write(p->state, data, n) ? SCHEME_OK : SCHEME_ERROR_IO;
   }
-  if (!reserve(gc, p, n))
+  if (!reserve(gc, p, n, true))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   if (n > 0)
     memcpy(p->buffer + p->len, data, n);
@@ -254,7 +269,7 @@ static scheme_status open_memory_input(scheme_gc *gc, size_t len,
   scheme_status s = make_port(gc, NULL, NULL, SCHEME_PORT_INPUT | flags, &port);
   if (s != SCHEME_OK)
     return s;
-  if (!reserve(gc, port_of(port), len))
+  if (!reserve(gc, port_of(port), len, true))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   port_of(port)->len = len;
   *out = port;
@@ -411,7 +426,9 @@ scheme_status scheme_peek_char(scheme_gc *gc, scheme_value port,
   return read_char(gc, port, true, out);
 }
 
+/* Bytes collected for a result, counted toward the heap meanwhile. */
 typedef struct {
+  scheme_gc *gc;
   uint8_t *data;
   size_t len;
   size_t cap;
@@ -425,9 +442,13 @@ static bool append_bytes(bytes *b, const uint8_t *data, size_t n) {
         return false;
       cap *= 2;
     }
-    uint8_t *p = realloc(b->data, cap);
-    if (p == NULL)
+    if (!scheme__gc_charge(b->gc, cap - b->cap))
       return false;
+    uint8_t *p = realloc(b->data, cap);
+    if (p == NULL) {
+      scheme__gc_release(b->gc, NULL, cap - b->cap);
+      return false;
+    }
     b->data = p;
     b->cap = cap;
   }
@@ -435,6 +456,8 @@ static bool append_bytes(bytes *b, const uint8_t *data, size_t n) {
   b->len += n;
   return true;
 }
+
+static void free_bytes(bytes *b) { scheme__gc_release(b->gc, b->data, b->cap); }
 
 static bool append_codepoint(bytes *b, unicode_codepoint cp) {
   uint8_t buf[4];
@@ -452,7 +475,9 @@ static scheme_status read_text(scheme_gc *gc, scheme_value port, size_t limit,
   if (s != SCHEME_OK)
     return s;
   scheme__port *p = port_of(port);
-  bytes text = {NULL, 0, 0};
+  /* Growing the text may collect, which frees ports nothing roots. */
+  SCHEME_GC_PROTECT(gc, port);
+  bytes text = {gc, NULL, 0, 0};
   bool any = false;
   for (size_t i = 0; s == SCHEME_OK && i < limit; i++) {
     unicode_codepoint cp;
@@ -480,7 +505,8 @@ static scheme_status read_text(scheme_gc *gc, scheme_value port, size_t limit,
       *out = scheme_eof();
     }
   }
-  free(text.data);
+  free_bytes(&text);
+  SCHEME_GC_UNPROTECT(gc, port);
   return s;
 }
 
@@ -584,7 +610,8 @@ scheme_status scheme_read_bytevector(scheme_gc *gc, scheme_value port, size_t k,
   if (s != SCHEME_OK)
     return s;
   scheme__port *p = port_of(port);
-  bytes data = {NULL, 0, 0};
+  SCHEME_GC_PROTECT(gc, port);
+  bytes data = {gc, NULL, 0, 0};
   while (s == SCHEME_OK && data.len < k) {
     bool eof;
     s = next_byte(gc, p, &eof);
@@ -612,7 +639,8 @@ scheme_status scheme_read_bytevector(scheme_gc *gc, scheme_value port, size_t k,
       }
     }
   }
-  free(data.data);
+  free_bytes(&data);
+  SCHEME_GC_UNPROTECT(gc, port);
   return s;
 }
 
@@ -658,6 +686,8 @@ scheme_status scheme_write_string(scheme_gc *gc, scheme_value port,
     return SCHEME_ERROR_WRONG_TYPE;
   if (start > end || end > scheme_string_length(string))
     return SCHEME_ERROR_OUT_OF_RANGE;
+  /* Writing may collect, which moves the string. */
+  SCHEME_GC_PROTECT(gc, string);
   uint8_t buf[256];
   size_t n = 0;
   for (size_t i = start; s == SCHEME_OK && i < end; i++) {
@@ -669,6 +699,7 @@ scheme_status scheme_write_string(scheme_gc *gc, scheme_value port,
   }
   if (s == SCHEME_OK)
     s = put_bytes(gc, port_of(port), buf, n);
+  SCHEME_GC_UNPROTECT(gc, string);
   return s;
 }
 
@@ -698,9 +729,17 @@ scheme_status scheme_write_bytevector(scheme_gc *gc, scheme_value port,
     return SCHEME_ERROR_WRONG_TYPE;
   if (start > end || end > scheme_bytevector_length(bytevector))
     return SCHEME_ERROR_OUT_OF_RANGE;
-  return put_bytes(gc, port_of(port),
-                   scheme__bytevector_of(bytevector)->bytes + start,
-                   end - start);
+  /* In pieces, since writing may collect, which moves the bytevector. */
+  SCHEME_GC_PROTECT(gc, bytevector);
+  uint8_t buf[256];
+  for (size_t i = start; s == SCHEME_OK && i < end;) {
+    size_t n = end - i < sizeof(buf) ? end - i : sizeof(buf);
+    memcpy(buf, scheme__bytevector_of(bytevector)->bytes + i, n);
+    s = put_bytes(gc, port_of(port), buf, n);
+    i += n;
+  }
+  SCHEME_GC_UNPROTECT(gc, bytevector);
+  return s;
 }
 
 scheme_status scheme_newline(scheme_gc *gc, scheme_value port) {

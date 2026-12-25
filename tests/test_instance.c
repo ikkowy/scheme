@@ -95,14 +95,14 @@ static void test_output(void) {
   CHECK_EVAL(a, "(read-char)", SCHEME_RESULT_OK, "#<eof>\n");
   scheme_instance_free(a);
 
-  /* Output beyond the limit fails, and the program sees an error. */
+  /* Output beyond the limit ends the evaluation. */
   out.len = 0;
   config.output_limit = 100;
   a = scheme_instance_new(&config);
-  CHECK_EVAL_HAS(a,
-                 "(let loop ((k 0)) (write-string \"0123456789\") "
-                 "(flush-output-port) (loop (+ k 1)))",
-                 SCHEME_RESULT_ERROR, "error");
+  CHECK_EVAL(a,
+             "(let loop ((k 0)) (write-string \"0123456789\") "
+             "(flush-output-port) (loop (+ k 1)))",
+             SCHEME_RESULT_OUTPUT_LIMIT, "output limit reached");
   CHECK_EQ_INT(out.len, 100);
   /* The limit is per evaluation. */
   CHECK_EVAL(a, "(display 1) (flush-output-port)", SCHEME_RESULT_OK, "");
@@ -259,20 +259,29 @@ static void test_interrupt(void) {
 
 static void test_limits(void) {
   scheme_config config = {0};
-  config.number_bits = 1000;
+  config.number_bits = 4096;
   scheme_instance *a = scheme_instance_new(&config);
   CHECK_EVAL(a, "(exact->inexact (expt 2 999))", SCHEME_RESULT_OK,
              "5.357543035931337e300\n");
-  CHECK_EVAL(a, "(expt 2 100000)", SCHEME_RESULT_OUT_OF_MEMORY,
-             "out of memory");
-  CHECK_EVAL(a, "(let loop ((n 2)) (loop (* n n)))",
-             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
-  CHECK_EVAL(a, "(* (expt 2 600) (expt 2 600))", SCHEME_RESULT_OUT_OF_MEMORY,
-             "out of memory");
-  CHECK_EVAL(a, "(string-length (number->string (expt 7 300)))",
-             SCHEME_RESULT_OK, "254\n");
-  CHECK_EVAL(a, "(string->number (make-string 400 #\\9))",
-             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+  CHECK_EVAL_HAS(a, "(expt 2 100000)", SCHEME_RESULT_ERROR, "restriction");
+  CHECK_EVAL_HAS(a, "(let loop ((n 2)) (loop (* n n)))", SCHEME_RESULT_ERROR,
+                 "restriction");
+  CHECK_EVAL_HAS(a, "(* (expt 2 3000) (expt 2 3000))", SCHEME_RESULT_ERROR,
+                 "restriction");
+  CHECK_EVAL(a, "(string-length (number->string (expt 7 1000)))",
+             SCHEME_RESULT_OK, "846\n");
+  CHECK_EVAL(a,
+             "(string-length (number->string (string->number "
+             "(make-string 1000 #\\9))))",
+             SCHEME_RESULT_OK, "1000\n");
+  CHECK_EVAL_HAS(a, "(string->number (make-string 2000 #\\9))",
+                 SCHEME_RESULT_ERROR, "restriction");
+  /* Within the limit, comparisons and conversions need larger temporaries. */
+  CHECK_EVAL(a, "(< (/ (expt 3 2000) (expt 2 3000)) (expt 2 4000))",
+             SCHEME_RESULT_OK, "#t\n");
+  CHECK_EVAL(a, "(exact->inexact (/ (expt 3 2500) (expt 2 3900)))",
+             SCHEME_RESULT_OK, "6111582935814934000.0\n");
+  CHECK_EVAL(a, "(log (expt 2 4000))", SCHEME_RESULT_OK, "2772.588722239781\n");
   scheme_instance_free(a);
 
   config = (scheme_config){0};
@@ -321,6 +330,15 @@ static void test_circular(void) {
       "(for-each - c)",
       "(vector-map + v)",
       "(string-for-each - \"ab\" \"c\")",
+      "(write-simple c)",
+      "(error \"circular\" c v)",
+      "(raise c)",
+      "(eval '(quasiquote #0=(a . #0#)) (interaction-environment))",
+      "(eval '(lambda () (begin . #0=(1 . #0#))) (interaction-environment))",
+      "(eval '(lambda () . #0=(1 . #0#)) (interaction-environment))",
+      "(define-syntax m (syntax-rules () ((_ . #0=(x . #0#)) 1)))",
+      ("(define-syntax m (syntax-rules () ((_ x ...) '(x ...)))) "
+       "(eval '(m . #0=(1 2 . #0#)) (interaction-environment))"),
   };
   for (size_t k = 0; k < sizeof(uses) / sizeof(*uses); k++) {
     char *text;
@@ -331,6 +349,60 @@ static void test_circular(void) {
   CHECK_EVAL(a, "(car (list-tail c 1000000000001))", SCHEME_RESULT_OK, "3\n");
   CHECK_EVAL(a, "(list-ref c 1000000000002)", SCHEME_RESULT_OK, "1\n");
   CHECK_EVAL(a, "(equal? c (cdddr c))", SCHEME_RESULT_OK, "#t\n");
+  CHECK_EVAL(a,
+             "(let ((p (list 1 2)) (o (open-output-string))) "
+             "(set-cdr! (cdr p) p) (write-simple p o) (get-output-string o))",
+             SCHEME_RESULT_OK, "\"#0=(1 2 . #0#)\"\n");
+  CHECK_EVAL_HAS(a, "(error \"circular\" c)", SCHEME_RESULT_ERROR, "circular");
+  /* Endless expansion ends with the steps or the memory. */
+  const char *endless =
+      "(let () (define-syntax n (syntax-rules () ((_) (n)))) (n))";
+  char *text;
+  scheme_result r = scheme_instance_eval(a, endless, strlen(endless), &text);
+  CHECK(r == SCHEME_RESULT_STEP_LIMIT || r == SCHEME_RESULT_OUT_OF_MEMORY);
+  free(text);
+  scheme_instance_free(a);
+}
+
+/* Programs that once went wrong. */
+static void test_regressions(void) {
+  scheme_config config = {0};
+  config.step_limit = 10000000;
+  config.memory_limit = 64 << 20;
+  scheme_instance *a = scheme_instance_new(&config);
+  /* A loop that a closure refers to before its definition. */
+  CHECK_EVAL(a,
+             "(define (f) (define x (list (lambda () (b 0)))) "
+             "(define (b n) (if (> n 0) (b (- n 1)) 'done)) (b 3) "
+             "((car x))) (f)",
+             SCHEME_RESULT_OK, "done\n");
+  CHECK_EVAL(a,
+             "(define (g) (define x (list (lambda () b))) "
+             "(define (b n) (if (> n 0) (b (- n 1)) 'done)) (b 3) "
+             "(procedure? ((car x)))) (g)",
+             SCHEME_RESULT_OK, "#t\n");
+  /* apply with a long list moves the stack while it spreads the list. */
+  CHECK_EVAL(a, "(apply + (make-list 100000 1))", SCHEME_RESULT_OK, "100000\n");
+  CHECK_EVAL(a, "(apply max (vector->list (make-vector 50000 7)))",
+             SCHEME_RESULT_OK, "7\n");
+  /* Closed standard ports open again for the next evaluation. */
+  CHECK_EVAL(a, "(close-port (current-output-port))", SCHEME_RESULT_OK, "");
+  CHECK_EVAL(a, "(close-port (current-input-port))", SCHEME_RESULT_OK, "");
+  CHECK_EVAL(a, "(display 1) (read-char)", SCHEME_RESULT_OK, "#<eof>\n");
+  /* A parameterized port does not outlive an escape. */
+  CHECK_EVAL_HAS(a,
+                 "(parameterize ((current-output-port "
+                 "(open-output-string))) (car '()))",
+                 SCHEME_RESULT_ERROR, "error");
+  CHECK_EVAL(a, "(eq? (current-output-port) (current-output-port))",
+             SCHEME_RESULT_OK, "#t\n");
+  /* A datum label too large for a table. */
+  CHECK_EVAL_HAS(a, "'#18446744073709551615=(1)", SCHEME_RESULT_ERROR, "label");
+  CHECK_EVAL(a, "(expt 0 0.0)", SCHEME_RESULT_OK, "1.0\n");
+  CHECK_EVAL(a, "(exact (floor (log (expt 10 400))))", SCHEME_RESULT_OK,
+             "921\n");
+  CHECK_EVAL(a, "(log (- (expt 10 400)))", SCHEME_RESULT_OK,
+             "921.0340371976182+3.141592653589793i\n");
   scheme_instance_free(a);
 }
 
@@ -356,6 +428,12 @@ static bool host_greet(scheme_call *call, void *data) {
   char text[100];
   int n = snprintf(text, sizeof(text), "hello, %s", name);
   return scheme_call_return_string(call, text, (size_t)n);
+}
+
+static bool host_bad_text(scheme_call *call, void *data) {
+  (void)data;
+  CHECK(!scheme_call_return_string(call, "\xFF", 1));
+  return scheme_call_return_string(call, "ok", 2);
 }
 
 static bool host_inspect(scheme_call *call, void *data) {
@@ -385,10 +463,13 @@ static void test_host_procedures(void) {
   int64_t base = 100;
   CHECK(scheme_instance_define(a, "add", 0, SIZE_MAX, host_add, &base));
   CHECK(scheme_instance_define(a, "greet", 1, 1, host_greet, NULL));
+  CHECK(scheme_instance_define(a, "bad-text", 0, 0, host_bad_text, NULL));
+  CHECK(!scheme_instance_define(a, "\xC3", 0, 0, host_bad_text, NULL));
   CHECK(scheme_instance_define(a, "inspect", 1, 1, host_inspect, NULL));
   CHECK(scheme_instance_define(a, "reenter", 0, 0, host_reenter, a));
   CHECK(!scheme_instance_define(a, "bad", 2, 1, host_add, NULL));
   CHECK_EVAL(a, "(add 1 2 3)", SCHEME_RESULT_OK, "106\n");
+  CHECK_EVAL(a, "(bad-text)", SCHEME_RESULT_OK, "\"ok\"\n");
   CHECK_EVAL(a, "(add (expt 2 61) (expt 2 61))", SCHEME_RESULT_OK,
              "4611686018427388004\n");
   CHECK_EVAL(a, "(add 1 'x)", SCHEME_RESULT_ERROR,
@@ -454,6 +535,7 @@ int main(void) {
   test_interrupt();
   test_limits();
   test_circular();
+  test_regressions();
   test_host_procedures();
   test_threads();
   return CHECK_DONE();

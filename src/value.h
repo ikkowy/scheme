@@ -47,6 +47,8 @@ typedef enum {
   SCHEME_ERROR_TIMEOUT,
   /* The host asked the program to stop. */
   SCHEME_ERROR_INTERRUPTED,
+  /* The program wrote more output than allowed. */
+  SCHEME_ERROR_OUTPUT_LIMIT,
   /* The program asked to end, with exit or emergency-exit. */
   SCHEME_EXIT
 } scheme_status;
@@ -57,7 +59,8 @@ typedef enum {
  */
 static inline bool scheme__is_fatal(scheme_status s) {
   return s == SCHEME_ERROR_OUT_OF_MEMORY || s == SCHEME_ERROR_STEP_LIMIT ||
-         s == SCHEME_ERROR_TIMEOUT || s == SCHEME_ERROR_INTERRUPTED;
+         s == SCHEME_ERROR_TIMEOUT || s == SCHEME_ERROR_INTERRUPTED ||
+         s == SCHEME_ERROR_OUTPUT_LIMIT;
 }
 
 typedef struct scheme_gc scheme_gc;
@@ -223,8 +226,6 @@ static inline scheme__object *scheme__object_of(scheme_value v) {
 static inline scheme_value scheme__value_of(const scheme__object *obj) {
   return (uintptr_t)obj;
 }
-
-typedef struct scheme_gc scheme_gc;
 
 /** Records that the old object obj may now refer to young objects. */
 void scheme__gc_remember(scheme_gc *gc, scheme__object *obj);
@@ -449,6 +450,12 @@ static inline scheme_value scheme_car(scheme_value pair) {
 static inline scheme_value scheme_cdr(scheme_value pair) {
   return scheme__pair_of(pair)->cdr;
 }
+
+/**
+ * The length of a proper list, false for other values, circular lists
+ * included.
+ */
+bool scheme__list_length(scheme_value v, size_t *out);
 
 /** pair must not be immutable. */
 static inline void scheme_set_car(scheme_gc *gc, scheme_value pair,

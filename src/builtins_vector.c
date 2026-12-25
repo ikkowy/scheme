@@ -9,26 +9,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRIMITIVE(name)                                                        \
-  static scheme_status name(scheme_vm *vm, scheme_value *args, size_t argc,    \
-                            scheme_value *result)
-
-static scheme_status out_of_memory_unless(bool ok) {
-  return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
-}
-
-PRIMITIVE(p_vector_p) {
+SCHEME__PRIMITIVE(p_vector_p) {
   *result = scheme_make_boolean(scheme_is_vector(args[0]));
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_make_vector) {
+SCHEME__PRIMITIVE(p_make_vector) {
   size_t n;
   scheme_status s = scheme__index(vm, args, 0, SIZE_MAX, &n);
   if (s != SCHEME_OK)
     return s;
   scheme_value fill = argc > 1 ? args[1] : scheme_unspecified();
-  return out_of_memory_unless(
+  return scheme__out_of_memory_unless(
       scheme_make_vector(scheme__vm_gc(vm), n, fill, result));
 }
 
@@ -44,16 +36,16 @@ static scheme_status vector_of(scheme_vm *vm, const scheme_value *values,
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_vector) { return vector_of(vm, args, argc, result); }
+SCHEME__PRIMITIVE(p_vector) { return vector_of(vm, args, argc, result); }
 
-PRIMITIVE(p_vector_length) {
+SCHEME__PRIMITIVE(p_vector_length) {
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_make_fixnum((intptr_t)scheme_vector_length(args[0]));
   return s;
 }
 
-PRIMITIVE(p_vector_ref) {
+SCHEME__PRIMITIVE(p_vector_ref) {
   size_t k;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -63,7 +55,7 @@ PRIMITIVE(p_vector_ref) {
   return s;
 }
 
-PRIMITIVE(p_vector_set) {
+SCHEME__PRIMITIVE(p_vector_set) {
   size_t k;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -75,7 +67,7 @@ PRIMITIVE(p_vector_set) {
   return s;
 }
 
-PRIMITIVE(p_vector_to_list) {
+SCHEME__PRIMITIVE(p_vector_to_list) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -92,10 +84,10 @@ PRIMITIVE(p_vector_to_list) {
   SCHEME_GC_UNPROTECT(gc, list);
   if (ok)
     *result = list;
-  return out_of_memory_unless(ok);
+  return scheme__out_of_memory_unless(ok);
 }
 
-PRIMITIVE(p_list_to_vector) {
+SCHEME__PRIMITIVE(p_list_to_vector) {
   size_t n;
   if (!scheme__list_length(args[0], &n))
     return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
@@ -109,7 +101,7 @@ PRIMITIVE(p_list_to_vector) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_vector_to_string) {
+SCHEME__PRIMITIVE(p_vector_to_string) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -129,13 +121,13 @@ PRIMITIVE(p_vector_to_string) {
       s = scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
   }
   if (s == SCHEME_OK)
-    s = out_of_memory_unless(
+    s = scheme__out_of_memory_unless(
         scheme_make_string_codepoints(scheme__vm_gc(vm), cps, n, result));
   free(cps);
   return s;
 }
 
-PRIMITIVE(p_string_to_vector) {
+SCHEME__PRIMITIVE(p_string_to_vector) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
@@ -153,7 +145,7 @@ PRIMITIVE(p_string_to_vector) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_vector_copy) {
+SCHEME__PRIMITIVE(p_vector_copy) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -171,7 +163,7 @@ PRIMITIVE(p_vector_copy) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_vector_copy_x) {
+SCHEME__PRIMITIVE(p_vector_copy_x) {
   size_t at, start, end;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -186,6 +178,7 @@ PRIMITIVE(p_vector_copy_x) {
   if (s == SCHEME_OK && end - start > scheme_vector_length(args[0]) - at)
     s = scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
   if (s == SCHEME_OK && end > start) {
+    scheme__vm_work(vm, end - start);
     scheme_value *to = &scheme__vector_of(args[0])->elements[at];
     memmove(to, &scheme__vector_of(args[2])->elements[start],
             (end - start) * sizeof(scheme_value));
@@ -196,11 +189,13 @@ PRIMITIVE(p_vector_copy_x) {
   return s;
 }
 
-PRIMITIVE(p_vector_append) {
+SCHEME__PRIMITIVE(p_vector_append) {
   size_t total = 0;
   for (size_t k = 0; k < argc; k++) {
     if (!scheme_is_vector(args[k]))
       return scheme__vm_bad_argument(vm, k, SCHEME_ERROR_WRONG_TYPE);
+    if (scheme_vector_length(args[k]) > SIZE_MAX - total)
+      return SCHEME_ERROR_OUT_OF_MEMORY;
     total += scheme_vector_length(args[k]);
   }
   scheme_value v;
@@ -216,7 +211,7 @@ PRIMITIVE(p_vector_append) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_vector_fill) {
+SCHEME__PRIMITIVE(p_vector_fill) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_vector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -226,12 +221,13 @@ PRIMITIVE(p_vector_fill) {
                       &end);
   if (s != SCHEME_OK)
     return s;
+  scheme__vm_work(vm, end - start);
   for (size_t k = start; k < end; k++)
     scheme_vector_set(scheme__vm_gc(vm), args[0], k, args[1]);
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_bytevector_p) {
+SCHEME__PRIMITIVE(p_bytevector_p) {
   *result = scheme_make_boolean(scheme_is_bytevector(args[0]));
   return SCHEME_OK;
 }
@@ -245,7 +241,7 @@ static scheme_status byte_of(scheme_vm *vm, const scheme_value *args,
   return s;
 }
 
-PRIMITIVE(p_make_bytevector) {
+SCHEME__PRIMITIVE(p_make_bytevector) {
   size_t n;
   uint8_t fill = 0;
   scheme_status s = scheme__index(vm, args, 0, SIZE_MAX, &n);
@@ -253,11 +249,11 @@ PRIMITIVE(p_make_bytevector) {
     s = byte_of(vm, args, 1, &fill);
   if (s != SCHEME_OK)
     return s;
-  return out_of_memory_unless(
+  return scheme__out_of_memory_unless(
       scheme_make_bytevector(scheme__vm_gc(vm), n, fill, result));
 }
 
-PRIMITIVE(p_bytevector) {
+SCHEME__PRIMITIVE(p_bytevector) {
   uint8_t b;
   for (size_t k = 0; k < argc; k++) {
     scheme_status s = byte_of(vm, args, k, &b);
@@ -273,14 +269,14 @@ PRIMITIVE(p_bytevector) {
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_bytevector_length) {
+SCHEME__PRIMITIVE(p_bytevector_length) {
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
     *result = scheme_make_fixnum((intptr_t)scheme_bytevector_length(args[0]));
   return s;
 }
 
-PRIMITIVE(p_bytevector_u8_ref) {
+SCHEME__PRIMITIVE(p_bytevector_u8_ref) {
   size_t k;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -290,7 +286,7 @@ PRIMITIVE(p_bytevector_u8_ref) {
   return s;
 }
 
-PRIMITIVE(p_bytevector_u8_set) {
+SCHEME__PRIMITIVE(p_bytevector_u8_set) {
   size_t k;
   uint8_t b;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
@@ -322,7 +318,7 @@ static scheme_status bytes_of(scheme_vm *vm, scheme_value from, size_t start,
   return SCHEME_OK;
 }
 
-PRIMITIVE(p_bytevector_copy) {
+SCHEME__PRIMITIVE(p_bytevector_copy) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -331,7 +327,7 @@ PRIMITIVE(p_bytevector_copy) {
   return s != SCHEME_OK ? s : bytes_of(vm, args[0], start, end, result);
 }
 
-PRIMITIVE(p_bytevector_copy_x) {
+SCHEME__PRIMITIVE(p_bytevector_copy_x) {
   size_t at, start, end;
   scheme_status s = scheme__expect(vm, scheme_is_bytevector(args[0]), 0);
   if (s == SCHEME_OK)
@@ -345,17 +341,21 @@ PRIMITIVE(p_bytevector_copy_x) {
                       &start, &end);
   if (s == SCHEME_OK && end - start > scheme_bytevector_length(args[0]) - at)
     s = scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
-  if (s == SCHEME_OK && end > start)
+  if (s == SCHEME_OK && end > start) {
+    scheme__vm_work(vm, (end - start) / sizeof(scheme_value));
     memmove(scheme__bytevector_of(args[0])->bytes + at,
             scheme__bytevector_of(args[2])->bytes + start, end - start);
+  }
   return s;
 }
 
-PRIMITIVE(p_bytevector_append) {
+SCHEME__PRIMITIVE(p_bytevector_append) {
   size_t total = 0;
   for (size_t k = 0; k < argc; k++) {
     if (!scheme_is_bytevector(args[k]))
       return scheme__vm_bad_argument(vm, k, SCHEME_ERROR_WRONG_TYPE);
+    if (scheme_bytevector_length(args[k]) > SIZE_MAX - total)
+      return SCHEME_ERROR_OUT_OF_MEMORY;
     total += scheme_bytevector_length(args[k]);
   }
   scheme_value bv;
