@@ -3,20 +3,19 @@
 bool scheme_make_error_object(scheme_gc *gc, scheme_error_kind kind,
                               scheme_value message, scheme_value irritants,
                               scheme_lexer_position position,
-                              scheme_value *out)
-{
-    SCHEME_GC_PROTECT(gc, message);
-    SCHEME_GC_PROTECT(gc, irritants);
-    scheme__error_object *e = (scheme__error_object *)scheme_gc_allocate(
-        gc, SCHEME_TYPE_ERROR_OBJECT, sizeof(*e));
-    SCHEME_GC_UNPROTECT(gc, irritants);
-    SCHEME_GC_UNPROTECT(gc, message);
-    if (e == NULL)
-        return false;
-    e->kind = (uint8_t)kind;
-    e->message = message;
-    e->irritants = irritants;
-    e->position = position;
-    *out = scheme__value_of(&e->header);
-    return true;
+                              scheme_value *out) {
+  SCHEME_GC_PROTECT(gc, message);
+  SCHEME_GC_PROTECT(gc, irritants);
+  scheme__error_object *e = (scheme__error_object *)scheme_gc_allocate(
+      gc, SCHEME_TYPE_ERROR_OBJECT, sizeof(*e));
+  SCHEME_GC_UNPROTECT(gc, irritants);
+  SCHEME_GC_UNPROTECT(gc, message);
+  if (e == NULL)
+    return false;
+  e->kind = (uint8_t)kind;
+  e->message = message;
+  e->irritants = irritants;
+  e->position = position;
+  *out = scheme__value_of(&e->header);
+  return true;
 }

@@ -17,104 +17,91 @@
 
 #include <stdio.h>
 
-enum {
-    SCHEME_PORT_INPUT = 1,
-    SCHEME_PORT_OUTPUT = 2,
-    SCHEME_PORT_BINARY = 4
-};
+enum { SCHEME_PORT_INPUT = 1, SCHEME_PORT_OUTPUT = 2, SCHEME_PORT_BINARY = 4 };
 
 /**
  * Callbacks that connect a port to a source or sink of bytes. They must not
  * use the heap, since they may run during a collection.
  */
 typedef struct {
-    /**
-     * Reads at least one and at most cap bytes into buf and sets *count, or
-     * sets it to zero at the end of input. Needed for input ports.
-     *
-     * @return false if reading failed.
-     */
-    bool (*read)(void *state, uint8_t *buf, size_t cap, size_t *count);
+  /**
+   * Reads at least one and at most cap bytes into buf and sets *count, or
+   * sets it to zero at the end of input. Needed for input ports.
+   *
+   * @return false if reading failed.
+   */
+  bool (*read)(void *state, uint8_t *buf, size_t cap, size_t *count);
 
-    /**
-     * Writes all len bytes. Needed for output ports.
-     *
-     * @return false if writing failed.
-     */
-    bool (*write)(void *state, const uint8_t *buf, size_t len);
+  /**
+   * Writes all len bytes. Needed for output ports.
+   *
+   * @return false if writing failed.
+   */
+  bool (*write)(void *state, const uint8_t *buf, size_t len);
 
-    /** Whether reading would not block. May be NULL. */
-    bool (*is_ready)(void *state);
+  /** Whether reading would not block. May be NULL. */
+  bool (*is_ready)(void *state);
 
-    /** Releases the state when the port is closed. May be NULL. */
-    void (*close)(void *state);
+  /** Releases the state when the port is closed. May be NULL. */
+  void (*close)(void *state);
 } scheme_port_ops;
 
 typedef struct {
-    scheme__object header;
-    uint8_t flags;
-    bool open;
-    const scheme_port_ops *ops;
-    void *state;
-    /* Unread input from pos to len, or output collected so far. */
-    uint8_t *buffer;
-    size_t pos;
-    size_t len;
-    size_t cap;
-    /* Created on the first read of a datum. */
-    scheme_lexer *lexer;
-    /* Bytes after pos fed to the lexer, and the size of the next chunk. */
-    size_t fed;
-    size_t chunk;
-    /* Where the next character of textual input is. */
-    scheme_lexer_position position;
-    bool after_cr;
-    bool at_start;
+  scheme__object header;
+  uint8_t flags;
+  bool open;
+  const scheme_port_ops *ops;
+  void *state;
+  /* Unread input from pos to len, or output collected so far. */
+  uint8_t *buffer;
+  size_t pos;
+  size_t len;
+  size_t cap;
+  /* Created on the first read of a datum. */
+  scheme_lexer *lexer;
+  /* Bytes after pos fed to the lexer, and the size of the next chunk. */
+  size_t fed;
+  size_t chunk;
+  /* Where the next character of textual input is. */
+  scheme_lexer_position position;
+  bool after_cr;
+  bool at_start;
 } scheme__port;
 
-static inline bool scheme_is_port(scheme_value v)
-{
-    return scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_PORT;
+static inline bool scheme_is_port(scheme_value v) {
+  return scheme__is_object(v) && scheme__object_of(v)->type == SCHEME_TYPE_PORT;
 }
 
-static inline const scheme__port *scheme__port_of(scheme_value v)
-{
-    assert(scheme_is_port(v));
-    return (const scheme__port *)scheme__object_of(v);
+static inline const scheme__port *scheme__port_of(scheme_value v) {
+  assert(scheme_is_port(v));
+  return (const scheme__port *)scheme__object_of(v);
 }
 
-static inline bool scheme_is_input_port(scheme_value v)
-{
-    return scheme_is_port(v)
-           && (scheme__port_of(v)->flags & SCHEME_PORT_INPUT) != 0;
+static inline bool scheme_is_input_port(scheme_value v) {
+  return scheme_is_port(v) &&
+         (scheme__port_of(v)->flags & SCHEME_PORT_INPUT) != 0;
 }
 
-static inline bool scheme_is_output_port(scheme_value v)
-{
-    return scheme_is_port(v)
-           && (scheme__port_of(v)->flags & SCHEME_PORT_OUTPUT) != 0;
+static inline bool scheme_is_output_port(scheme_value v) {
+  return scheme_is_port(v) &&
+         (scheme__port_of(v)->flags & SCHEME_PORT_OUTPUT) != 0;
 }
 
-static inline bool scheme_is_binary_port(scheme_value v)
-{
-    return scheme_is_port(v)
-           && (scheme__port_of(v)->flags & SCHEME_PORT_BINARY) != 0;
+static inline bool scheme_is_binary_port(scheme_value v) {
+  return scheme_is_port(v) &&
+         (scheme__port_of(v)->flags & SCHEME_PORT_BINARY) != 0;
 }
 
-static inline bool scheme_is_textual_port(scheme_value v)
-{
-    return scheme_is_port(v) && !scheme_is_binary_port(v);
+static inline bool scheme_is_textual_port(scheme_value v) {
+  return scheme_is_port(v) && !scheme_is_binary_port(v);
 }
 
-static inline bool scheme_is_input_port_open(scheme_value v)
-{
-    return scheme_is_input_port(v) && scheme__port_of(v)->open;
+static inline bool scheme_is_input_port_open(scheme_value v) {
+  return scheme_is_input_port(v) && scheme__port_of(v)->open;
 }
 
-static inline bool scheme_is_output_port_open(scheme_value v)
-{
-    return scheme_is_output_port(v) && scheme__port_of(v)->open;
+static inline bool scheme_is_output_port_open(scheme_value v) {
+  return scheme_is_output_port(v) && scheme__port_of(v)->open;
 }
 
 /**
@@ -123,23 +110,21 @@ static inline bool scheme_is_output_port_open(scheme_value v)
  * state is released with ops->close.
  */
 scheme_status scheme_make_port(scheme_gc *gc, const scheme_port_ops *ops,
-                               void *state, unsigned flags,
-                               scheme_value *out);
+                               void *state, unsigned flags, scheme_value *out);
 
 /**
  * Makes a port over file. If close_file is set, closing the port closes
  * the file, and failing to make the port closes it, too.
  */
-scheme_status scheme_make_file_port(scheme_gc *gc, FILE *file,
-                                    unsigned flags, bool close_file,
-                                    scheme_value *out);
+scheme_status scheme_make_file_port(scheme_gc *gc, FILE *file, unsigned flags,
+                                    bool close_file, scheme_value *out);
 
 /**
  * Opens the file at path for input or output; output replaces an existing
  * file. A file that cannot be opened yields SCHEME_ERROR_FILE.
  */
-scheme_status scheme_open_file(scheme_gc *gc, const char *path,
-                               unsigned flags, scheme_value *out);
+scheme_status scheme_open_file(scheme_gc *gc, const char *path, unsigned flags,
+                               scheme_value *out);
 
 /** A textual input port over a copy of the UTF-8 text. */
 scheme_status scheme_open_input_utf8(scheme_gc *gc, const uint8_t *s,
@@ -203,17 +188,16 @@ scheme_status scheme_peek_u8(scheme_gc *gc, scheme_value port,
 scheme_status scheme_u8_ready(scheme_gc *gc, scheme_value port, bool *out);
 
 /** Up to k bytes as a bytevector, or the end-of-file object. */
-scheme_status scheme_read_bytevector(scheme_gc *gc, scheme_value port,
-                                     size_t k, scheme_value *out);
+scheme_status scheme_read_bytevector(scheme_gc *gc, scheme_value port, size_t k,
+                                     scheme_value *out);
 
 /**
  * Reads bytes into bytevector from index start up to end and returns their
  * number, or the end-of-file object.
  */
 scheme_status scheme_read_bytevector_into(scheme_gc *gc, scheme_value port,
-                                          scheme_value bytevector,
-                                          size_t start, size_t end,
-                                          scheme_value *out);
+                                          scheme_value bytevector, size_t start,
+                                          size_t end, scheme_value *out);
 
 scheme_status scheme_write_char(scheme_gc *gc, scheme_value port,
                                 unicode_codepoint c);
@@ -227,8 +211,7 @@ scheme_status scheme_write_string(scheme_gc *gc, scheme_value port,
 scheme_status scheme_write_utf8(scheme_gc *gc, scheme_value port,
                                 const uint8_t *s, size_t len);
 
-scheme_status scheme_write_u8(scheme_gc *gc, scheme_value port,
-                              uint8_t byte);
+scheme_status scheme_write_u8(scheme_gc *gc, scheme_value port, uint8_t byte);
 
 /** Writes the bytes of bytevector from index start up to end. */
 scheme_status scheme_write_bytevector(scheme_gc *gc, scheme_value port,
@@ -245,8 +228,7 @@ scheme_status scheme_flush_output_port(scheme_gc *gc, scheme_value port);
  * which consumes exactly the input the returned tokens cover.
  */
 
-scheme_status scheme__port_begin_read(scheme_value port,
-                                      scheme_lexer **lexer);
+scheme_status scheme__port_begin_read(scheme_value port, scheme_lexer **lexer);
 
 scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
                                       scheme_token *tok);

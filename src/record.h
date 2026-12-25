@@ -8,40 +8,36 @@
 #include "gc.h"
 
 typedef struct {
-    scheme__object header;
-    scheme_value name;          /* a symbol */
-    scheme_value fields;        /* a vector of symbols */
+  scheme__object header;
+  scheme_value name;   /* a symbol */
+  scheme_value fields; /* a vector of symbols */
 } scheme__record_type;
 
 typedef struct {
-    scheme__object header;
-    scheme_value type;
-    size_t count;
-    scheme_value fields[];
+  scheme__object header;
+  scheme_value type;
+  size_t count;
+  scheme_value fields[];
 } scheme__record;
 
-static inline bool scheme_is_record_type(scheme_value v)
-{
-    return scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_RECORD_TYPE;
+static inline bool scheme_is_record_type(scheme_value v) {
+  return scheme__is_object(v) &&
+         scheme__object_of(v)->type == SCHEME_TYPE_RECORD_TYPE;
 }
 
-static inline scheme__record_type *scheme__record_type_of(scheme_value v)
-{
-    assert(scheme_is_record_type(v));
-    return (scheme__record_type *)scheme__object_of(v);
+static inline scheme__record_type *scheme__record_type_of(scheme_value v) {
+  assert(scheme_is_record_type(v));
+  return (scheme__record_type *)scheme__object_of(v);
 }
 
-static inline bool scheme_is_record(scheme_value v)
-{
-    return scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_RECORD;
+static inline bool scheme_is_record(scheme_value v) {
+  return scheme__is_object(v) &&
+         scheme__object_of(v)->type == SCHEME_TYPE_RECORD;
 }
 
-static inline scheme__record *scheme__record_of(scheme_value v)
-{
-    assert(scheme_is_record(v));
-    return (scheme__record *)scheme__object_of(v);
+static inline scheme__record *scheme__record_of(scheme_value v) {
+  assert(scheme_is_record(v));
+  return (scheme__record *)scheme__object_of(v);
 }
 
 /** @return false if memory is exhausted; *out is then unchanged. */

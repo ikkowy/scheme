@@ -19,29 +19,29 @@ typedef uintptr_t scheme_value;
 
 /** Outcome of an operation that can fail for more than one reason. */
 typedef enum {
-    SCHEME_OK,
-    SCHEME_ERROR_OUT_OF_MEMORY,
-    SCHEME_ERROR_WRONG_TYPE,
-    /* The argument has the right type but an unacceptable value. */
-    SCHEME_ERROR_OUT_OF_RANGE,
-    SCHEME_ERROR_DIVISION_BY_ZERO,
-    /* The result exists but is beyond what this implementation supports. */
-    SCHEME_ERROR_RESTRICTION,
-    /* A file could not be opened. */
-    SCHEME_ERROR_FILE,
-    /* Reading from or writing to a port failed. */
-    SCHEME_ERROR_IO,
-    SCHEME_ERROR_CLOSED_PORT,
-    /* The input does not follow the syntax of data. */
-    SCHEME_ERROR_READ,
-    /* The object must not be modified, such as a literal constant. */
-    SCHEME_ERROR_IMMUTABLE,
-    /* A form does not follow the syntax of expressions and definitions. */
-    SCHEME_ERROR_SYNTAX,
-    /* An object was raised and no exception handler took it. */
-    SCHEME_ERROR_UNCAUGHT,
-    /* The program asked to end, with exit or emergency-exit. */
-    SCHEME_EXIT
+  SCHEME_OK,
+  SCHEME_ERROR_OUT_OF_MEMORY,
+  SCHEME_ERROR_WRONG_TYPE,
+  /* The argument has the right type but an unacceptable value. */
+  SCHEME_ERROR_OUT_OF_RANGE,
+  SCHEME_ERROR_DIVISION_BY_ZERO,
+  /* The result exists but is beyond what this implementation supports. */
+  SCHEME_ERROR_RESTRICTION,
+  /* A file could not be opened. */
+  SCHEME_ERROR_FILE,
+  /* Reading from or writing to a port failed. */
+  SCHEME_ERROR_IO,
+  SCHEME_ERROR_CLOSED_PORT,
+  /* The input does not follow the syntax of data. */
+  SCHEME_ERROR_READ,
+  /* The object must not be modified, such as a literal constant. */
+  SCHEME_ERROR_IMMUTABLE,
+  /* A form does not follow the syntax of expressions and definitions. */
+  SCHEME_ERROR_SYNTAX,
+  /* An object was raised and no exception handler took it. */
+  SCHEME_ERROR_UNCAUGHT,
+  /* The program asked to end, with exit or emergency-exit. */
+  SCHEME_EXIT
 } scheme_status;
 
 typedef struct scheme_gc scheme_gc;
@@ -56,109 +56,101 @@ typedef struct scheme_gc scheme_gc;
  * The tags 100 and 110 are unused.
  */
 enum {
-    SCHEME__TAG_BITS = 3,
-    SCHEME__TAG_IMMEDIATE = 2,
-    SCHEME__KIND_BITS = 5,
-    SCHEME__PAYLOAD_SHIFT = SCHEME__TAG_BITS + SCHEME__KIND_BITS
+  SCHEME__TAG_BITS = 3,
+  SCHEME__TAG_IMMEDIATE = 2,
+  SCHEME__KIND_BITS = 5,
+  SCHEME__PAYLOAD_SHIFT = SCHEME__TAG_BITS + SCHEME__KIND_BITS
 };
 
-enum {
-    SCHEME__KIND_CHAR,
-    SCHEME__KIND_CONSTANT
-};
+enum { SCHEME__KIND_CHAR, SCHEME__KIND_CONSTANT };
 
 enum {
-    SCHEME__CONSTANT_FALSE,
-    SCHEME__CONSTANT_TRUE,
-    SCHEME__CONSTANT_EMPTY_LIST,
-    SCHEME__CONSTANT_EOF,
-    SCHEME__CONSTANT_UNSPECIFIED,
-    SCHEME__CONSTANT_UNASSIGNED
+  SCHEME__CONSTANT_FALSE,
+  SCHEME__CONSTANT_TRUE,
+  SCHEME__CONSTANT_EMPTY_LIST,
+  SCHEME__CONSTANT_EOF,
+  SCHEME__CONSTANT_UNSPECIFIED,
+  SCHEME__CONSTANT_UNASSIGNED
 };
 
 typedef enum {
-    SCHEME_TYPE_FIXNUM,
-    SCHEME_TYPE_CHAR,
-    SCHEME_TYPE_BOOLEAN,
-    SCHEME_TYPE_EMPTY_LIST,
-    SCHEME_TYPE_EOF,
-    SCHEME_TYPE_UNSPECIFIED,
-    /* Internal: the content of a variable that has no value yet. */
-    SCHEME_TYPE_UNASSIGNED,
-    SCHEME_TYPE_PAIR,
-    SCHEME_TYPE_STRING,
-    SCHEME_TYPE_SYMBOL,
-    SCHEME_TYPE_VECTOR,
-    SCHEME_TYPE_BYTEVECTOR,
-    SCHEME_TYPE_BIGNUM,
-    SCHEME_TYPE_RATNUM,
-    SCHEME_TYPE_FLONUM,
-    SCHEME_TYPE_COMPNUM,
-    SCHEME_TYPE_PORT,
-    SCHEME_TYPE_CLOSURE,
-    SCHEME_TYPE_PRIMITIVE,
-    SCHEME_TYPE_CONTINUATION,
-    SCHEME_TYPE_VALUES,
-    SCHEME_TYPE_ERROR_OBJECT,
-    SCHEME_TYPE_ENVIRONMENT,
-    SCHEME_TYPE_RECORD_TYPE,
-    SCHEME_TYPE_RECORD,
-    /* Internal objects of the compiler and the virtual machine. */
-    SCHEME_TYPE_CODE,
-    SCHEME_TYPE_BOX,
-    SCHEME_TYPE_CELL,
-    SCHEME_TYPE_IDENTIFIER,
-    SCHEME_TYPE_MACRO
+  SCHEME_TYPE_FIXNUM,
+  SCHEME_TYPE_CHAR,
+  SCHEME_TYPE_BOOLEAN,
+  SCHEME_TYPE_EMPTY_LIST,
+  SCHEME_TYPE_EOF,
+  SCHEME_TYPE_UNSPECIFIED,
+  /* Internal: the content of a variable that has no value yet. */
+  SCHEME_TYPE_UNASSIGNED,
+  SCHEME_TYPE_PAIR,
+  SCHEME_TYPE_STRING,
+  SCHEME_TYPE_SYMBOL,
+  SCHEME_TYPE_VECTOR,
+  SCHEME_TYPE_BYTEVECTOR,
+  SCHEME_TYPE_BIGNUM,
+  SCHEME_TYPE_RATNUM,
+  SCHEME_TYPE_FLONUM,
+  SCHEME_TYPE_COMPNUM,
+  SCHEME_TYPE_PORT,
+  SCHEME_TYPE_CLOSURE,
+  SCHEME_TYPE_PRIMITIVE,
+  SCHEME_TYPE_CONTINUATION,
+  SCHEME_TYPE_VALUES,
+  SCHEME_TYPE_ERROR_OBJECT,
+  SCHEME_TYPE_ENVIRONMENT,
+  SCHEME_TYPE_RECORD_TYPE,
+  SCHEME_TYPE_RECORD,
+  /* Internal objects of the compiler and the virtual machine. */
+  SCHEME_TYPE_CODE,
+  SCHEME_TYPE_BOX,
+  SCHEME_TYPE_CELL,
+  SCHEME_TYPE_IDENTIFIER,
+  SCHEME_TYPE_MACRO
 } scheme_type;
 
 /* Header of every heap object. */
 typedef struct scheme__object {
-    struct scheme__object *next;    /* list of the objects of a generation */
-    uint8_t type;                   /* scheme_type */
-    bool marked;
-    bool immutable;
-    bool old;                       /* survived a collection */
-    bool remembered;                /* may refer to young objects */
-    int8_t pool;                    /* size class of its slot, or -1 */
+  struct scheme__object *next; /* list of the objects of a generation */
+  uint8_t type;                /* scheme_type */
+  bool marked;
+  bool immutable;
+  bool old;        /* survived a collection */
+  bool remembered; /* may refer to young objects */
+  int8_t pool;     /* size class of its slot, or -1 */
 } scheme__object;
 
 typedef struct {
-    scheme__object header;
-    scheme_value car;
-    scheme_value cdr;
+  scheme__object header;
+  scheme_value car;
+  scheme_value cdr;
 } scheme__pair;
 
 #define SCHEME_FIXNUM_MAX (INTPTR_MAX / 2)
 #define SCHEME_FIXNUM_MIN (-SCHEME_FIXNUM_MAX - 1)
 
 static inline scheme_value scheme__make_immediate(uintptr_t kind,
-                                                  uintptr_t payload)
-{
-    return payload << SCHEME__PAYLOAD_SHIFT
-           | kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE;
+                                                  uintptr_t payload) {
+  return payload << SCHEME__PAYLOAD_SHIFT | kind << SCHEME__TAG_BITS |
+         SCHEME__TAG_IMMEDIATE;
 }
 
-static inline bool scheme__is_immediate_kind(scheme_value v, uintptr_t kind)
-{
-    uintptr_t mask = ((uintptr_t)1 << SCHEME__PAYLOAD_SHIFT) - 1;
-    return (v & mask) == (kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE);
+static inline bool scheme__is_immediate_kind(scheme_value v, uintptr_t kind) {
+  uintptr_t mask = ((uintptr_t)1 << SCHEME__PAYLOAD_SHIFT) - 1;
+  return (v & mask) == (kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE);
 }
 
-static inline bool scheme__is_object(scheme_value v)
-{
-    uintptr_t mask = ((uintptr_t)1 << SCHEME__TAG_BITS) - 1;
-    return (v & mask) == 0;
+static inline bool scheme__is_object(scheme_value v) {
+  uintptr_t mask = ((uintptr_t)1 << SCHEME__TAG_BITS) - 1;
+  return (v & mask) == 0;
 }
 
-static inline scheme__object *scheme__object_of(scheme_value v)
-{
-    assert(scheme__is_object(v));
-    return (scheme__object *)v;
+static inline scheme__object *scheme__object_of(scheme_value v) {
+  assert(scheme__is_object(v));
+  return (scheme__object *)v;
 }
 
-static inline scheme_value scheme__value_of(const scheme__object *obj)
-{
-    return (uintptr_t)obj;
+static inline scheme_value scheme__value_of(const scheme__object *obj) {
+  return (uintptr_t)obj;
 }
 
 typedef struct scheme_gc scheme_gc;
@@ -167,184 +159,151 @@ typedef struct scheme_gc scheme_gc;
 void scheme__gc_remember(scheme_gc *gc, scheme__object *obj);
 
 /** Must follow every store of v into a field of obj after its creation. */
-static inline void scheme__gc_write_barrier(scheme_gc *gc,
-                                            scheme__object *obj,
-                                            scheme_value v)
-{
-    if (obj->old && !obj->remembered && scheme__is_object(v)
-        && !scheme__object_of(v)->old)
-        scheme__gc_remember(gc, obj);
+static inline void scheme__gc_write_barrier(scheme_gc *gc, scheme__object *obj,
+                                            scheme_value v) {
+  if (obj->old && !obj->remembered && scheme__is_object(v) &&
+      !scheme__object_of(v)->old)
+    scheme__gc_remember(gc, obj);
 }
 
 /** Corresponds to eq? in Scheme. */
-static inline bool scheme_is_eq(scheme_value a, scheme_value b)
-{
-    return a == b;
+static inline bool scheme_is_eq(scheme_value a, scheme_value b) {
+  return a == b;
 }
 
-static inline bool scheme_is_in_fixnum_range(intptr_t n)
-{
-    return n >= SCHEME_FIXNUM_MIN && n <= SCHEME_FIXNUM_MAX;
+static inline bool scheme_is_in_fixnum_range(intptr_t n) {
+  return n >= SCHEME_FIXNUM_MIN && n <= SCHEME_FIXNUM_MAX;
 }
 
-static inline bool scheme_is_fixnum(scheme_value v)
-{
-    return (v & 1) != 0;
-}
+static inline bool scheme_is_fixnum(scheme_value v) { return (v & 1) != 0; }
 
 /** n must be in fixnum range. */
-static inline scheme_value scheme_make_fixnum(intptr_t n)
-{
-    assert(scheme_is_in_fixnum_range(n));
-    return (uintptr_t)n << 1 | 1;
+static inline scheme_value scheme_make_fixnum(intptr_t n) {
+  assert(scheme_is_in_fixnum_range(n));
+  return (uintptr_t)n << 1 | 1;
 }
 
-static inline intptr_t scheme_fixnum_value(scheme_value v)
-{
-    assert(scheme_is_fixnum(v));
-    /* Sign extension without relying on the behavior of signed shifts. */
-    uintptr_t sign = (uintptr_t)SCHEME_FIXNUM_MAX + 1;
-    uintptr_t u = v >> 1;
-    return (intptr_t)(u ^ sign) - (intptr_t)sign;
+static inline intptr_t scheme_fixnum_value(scheme_value v) {
+  assert(scheme_is_fixnum(v));
+  /* Sign extension without relying on the behavior of signed shifts. */
+  uintptr_t sign = (uintptr_t)SCHEME_FIXNUM_MAX + 1;
+  uintptr_t u = v >> 1;
+  return (intptr_t)(u ^ sign) - (intptr_t)sign;
 }
 
-static inline bool scheme_is_char(scheme_value v)
-{
-    return scheme__is_immediate_kind(v, SCHEME__KIND_CHAR);
+static inline bool scheme_is_char(scheme_value v) {
+  return scheme__is_immediate_kind(v, SCHEME__KIND_CHAR);
 }
 
 /** cp must be a Unicode scalar value. */
-static inline scheme_value scheme_make_char(unicode_codepoint cp)
-{
-    assert(unicode_is_scalar(cp));
-    return scheme__make_immediate(SCHEME__KIND_CHAR, cp);
+static inline scheme_value scheme_make_char(unicode_codepoint cp) {
+  assert(unicode_is_scalar(cp));
+  return scheme__make_immediate(SCHEME__KIND_CHAR, cp);
 }
 
-static inline unicode_codepoint scheme_char_value(scheme_value v)
-{
-    assert(scheme_is_char(v));
-    return (unicode_codepoint)(v >> SCHEME__PAYLOAD_SHIFT);
+static inline unicode_codepoint scheme_char_value(scheme_value v) {
+  assert(scheme_is_char(v));
+  return (unicode_codepoint)(v >> SCHEME__PAYLOAD_SHIFT);
 }
 
-static inline scheme_value scheme_false(void)
-{
-    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
-                                  SCHEME__CONSTANT_FALSE);
+static inline scheme_value scheme_false(void) {
+  return scheme__make_immediate(SCHEME__KIND_CONSTANT, SCHEME__CONSTANT_FALSE);
 }
 
-static inline scheme_value scheme_true(void)
-{
-    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
-                                  SCHEME__CONSTANT_TRUE);
+static inline scheme_value scheme_true(void) {
+  return scheme__make_immediate(SCHEME__KIND_CONSTANT, SCHEME__CONSTANT_TRUE);
 }
 
-static inline scheme_value scheme_empty_list(void)
-{
-    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
-                                  SCHEME__CONSTANT_EMPTY_LIST);
+static inline scheme_value scheme_empty_list(void) {
+  return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                SCHEME__CONSTANT_EMPTY_LIST);
 }
 
-static inline scheme_value scheme_eof(void)
-{
-    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
-                                  SCHEME__CONSTANT_EOF);
+static inline scheme_value scheme_eof(void) {
+  return scheme__make_immediate(SCHEME__KIND_CONSTANT, SCHEME__CONSTANT_EOF);
 }
 
 /** The value of expressions whose value the standard leaves unspecified. */
-static inline scheme_value scheme_unspecified(void)
-{
-    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
-                                  SCHEME__CONSTANT_UNSPECIFIED);
+static inline scheme_value scheme_unspecified(void) {
+  return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                SCHEME__CONSTANT_UNSPECIFIED);
 }
 
 /** Internal: marks a variable that has no value yet. */
-static inline scheme_value scheme__unassigned(void)
-{
-    return scheme__make_immediate(SCHEME__KIND_CONSTANT,
-                                  SCHEME__CONSTANT_UNASSIGNED);
+static inline scheme_value scheme__unassigned(void) {
+  return scheme__make_immediate(SCHEME__KIND_CONSTANT,
+                                SCHEME__CONSTANT_UNASSIGNED);
 }
 
-static inline bool scheme__is_unassigned(scheme_value v)
-{
-    return scheme_is_eq(v, scheme__unassigned());
+static inline bool scheme__is_unassigned(scheme_value v) {
+  return scheme_is_eq(v, scheme__unassigned());
 }
 
-static inline scheme_value scheme_make_boolean(bool b)
-{
-    return b ? scheme_true() : scheme_false();
+static inline scheme_value scheme_make_boolean(bool b) {
+  return b ? scheme_true() : scheme_false();
 }
 
-static inline bool scheme_is_boolean(scheme_value v)
-{
-    return scheme_is_eq(v, scheme_false()) || scheme_is_eq(v, scheme_true());
+static inline bool scheme_is_boolean(scheme_value v) {
+  return scheme_is_eq(v, scheme_false()) || scheme_is_eq(v, scheme_true());
 }
 
 /** Only #f counts as false in conditionals; everything else is true. */
-static inline bool scheme_is_false(scheme_value v)
-{
-    return scheme_is_eq(v, scheme_false());
+static inline bool scheme_is_false(scheme_value v) {
+  return scheme_is_eq(v, scheme_false());
 }
 
-static inline bool scheme_is_empty_list(scheme_value v)
-{
-    return scheme_is_eq(v, scheme_empty_list());
+static inline bool scheme_is_empty_list(scheme_value v) {
+  return scheme_is_eq(v, scheme_empty_list());
 }
 
-static inline bool scheme_is_eof(scheme_value v)
-{
-    return scheme_is_eq(v, scheme_eof());
+static inline bool scheme_is_eof(scheme_value v) {
+  return scheme_is_eq(v, scheme_eof());
 }
 
-static inline bool scheme_is_unspecified(scheme_value v)
-{
-    return scheme_is_eq(v, scheme_unspecified());
+static inline bool scheme_is_unspecified(scheme_value v) {
+  return scheme_is_eq(v, scheme_unspecified());
 }
 
-static inline scheme_type scheme_type_of(scheme_value v)
-{
-    if (scheme__is_object(v))
-        return (scheme_type)scheme__object_of(v)->type;
-    if (scheme_is_fixnum(v))
-        return SCHEME_TYPE_FIXNUM;
-    if (scheme_is_char(v))
-        return SCHEME_TYPE_CHAR;
-    assert(scheme__is_immediate_kind(v, SCHEME__KIND_CONSTANT));
+static inline scheme_type scheme_type_of(scheme_value v) {
+  if (scheme__is_object(v))
+    return (scheme_type)scheme__object_of(v)->type;
+  if (scheme_is_fixnum(v))
+    return SCHEME_TYPE_FIXNUM;
+  if (scheme_is_char(v))
+    return SCHEME_TYPE_CHAR;
+  assert(scheme__is_immediate_kind(v, SCHEME__KIND_CONSTANT));
 
-    switch (v >> SCHEME__PAYLOAD_SHIFT) {
-    case SCHEME__CONSTANT_FALSE:
-    case SCHEME__CONSTANT_TRUE:
-        return SCHEME_TYPE_BOOLEAN;
-    case SCHEME__CONSTANT_EMPTY_LIST:
-        return SCHEME_TYPE_EMPTY_LIST;
-    case SCHEME__CONSTANT_EOF:
-        return SCHEME_TYPE_EOF;
-    case SCHEME__CONSTANT_UNASSIGNED:
-        return SCHEME_TYPE_UNASSIGNED;
-    default:
-        assert(scheme_is_unspecified(v));
-        return SCHEME_TYPE_UNSPECIFIED;
-    }
+  switch (v >> SCHEME__PAYLOAD_SHIFT) {
+  case SCHEME__CONSTANT_FALSE:
+  case SCHEME__CONSTANT_TRUE:
+    return SCHEME_TYPE_BOOLEAN;
+  case SCHEME__CONSTANT_EMPTY_LIST:
+    return SCHEME_TYPE_EMPTY_LIST;
+  case SCHEME__CONSTANT_EOF:
+    return SCHEME_TYPE_EOF;
+  case SCHEME__CONSTANT_UNASSIGNED:
+    return SCHEME_TYPE_UNASSIGNED;
+  default:
+    assert(scheme_is_unspecified(v));
+    return SCHEME_TYPE_UNSPECIFIED;
+  }
 }
 
 /**
  * Tells whether v must not be modified. Values that no operation can modify,
  * such as fixnums, count as immutable.
  */
-static inline bool scheme_is_immutable(scheme_value v)
-{
-    return !scheme__is_object(v) || scheme__object_of(v)->immutable;
+static inline bool scheme_is_immutable(scheme_value v) {
+  return !scheme__is_object(v) || scheme__object_of(v)->immutable;
 }
 
 /** Marks a heap object, such as a literal constant, as immutable. */
-static inline void scheme_set_immutable(scheme_value v)
-{
-    scheme__object_of(v)->immutable = true;
+static inline void scheme_set_immutable(scheme_value v) {
+  scheme__object_of(v)->immutable = true;
 }
 
-static inline bool scheme_is_pair(scheme_value v)
-{
-    return scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_PAIR;
+static inline bool scheme_is_pair(scheme_value v) {
+  return scheme__is_object(v) && scheme__object_of(v)->type == SCHEME_TYPE_PAIR;
 }
 
 /**
@@ -355,38 +314,33 @@ static inline bool scheme_is_pair(scheme_value v)
 bool scheme_make_pair(scheme_gc *gc, scheme_value car, scheme_value cdr,
                       scheme_value *out);
 
-static inline scheme__pair *scheme__pair_of(scheme_value v)
-{
-    assert(scheme_is_pair(v));
-    return (scheme__pair *)scheme__object_of(v);
+static inline scheme__pair *scheme__pair_of(scheme_value v) {
+  assert(scheme_is_pair(v));
+  return (scheme__pair *)scheme__object_of(v);
 }
 
-static inline scheme_value scheme_car(scheme_value pair)
-{
-    return scheme__pair_of(pair)->car;
+static inline scheme_value scheme_car(scheme_value pair) {
+  return scheme__pair_of(pair)->car;
 }
 
-static inline scheme_value scheme_cdr(scheme_value pair)
-{
-    return scheme__pair_of(pair)->cdr;
+static inline scheme_value scheme_cdr(scheme_value pair) {
+  return scheme__pair_of(pair)->cdr;
 }
 
 /** pair must not be immutable. */
 static inline void scheme_set_car(scheme_gc *gc, scheme_value pair,
-                                  scheme_value v)
-{
-    assert(!scheme_is_immutable(pair));
-    scheme__pair_of(pair)->car = v;
-    scheme__gc_write_barrier(gc, scheme__object_of(pair), v);
+                                  scheme_value v) {
+  assert(!scheme_is_immutable(pair));
+  scheme__pair_of(pair)->car = v;
+  scheme__gc_write_barrier(gc, scheme__object_of(pair), v);
 }
 
 /** pair must not be immutable. */
 static inline void scheme_set_cdr(scheme_gc *gc, scheme_value pair,
-                                  scheme_value v)
-{
-    assert(!scheme_is_immutable(pair));
-    scheme__pair_of(pair)->cdr = v;
-    scheme__gc_write_barrier(gc, scheme__object_of(pair), v);
+                                  scheme_value v) {
+  assert(!scheme_is_immutable(pair));
+  scheme__pair_of(pair)->cdr = v;
+  scheme__gc_write_barrier(gc, scheme__object_of(pair), v);
 }
 
 #endif

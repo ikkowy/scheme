@@ -17,10 +17,10 @@ typedef uint32_t unicode_codepoint;
 
 /** Error results of unicode_decode_utf8(). */
 enum {
-    /** The bytes can never start a well-formed sequence. */
-    UNICODE_DECODE_INVALID = -1,
-    /** The bytes are a valid prefix; more input may complete them. */
-    UNICODE_DECODE_INCOMPLETE = -2
+  /** The bytes can never start a well-formed sequence. */
+  UNICODE_DECODE_INVALID = -1,
+  /** The bytes are a valid prefix; more input may complete them. */
+  UNICODE_DECODE_INCOMPLETE = -2
 };
 
 /**
@@ -53,14 +53,36 @@ bool unicode_is_scalar(unicode_codepoint cp);
 
 /** Unicode General_Category values. */
 typedef enum {
-    UNICODE_LU, UNICODE_LL, UNICODE_LT, UNICODE_LM, UNICODE_LO,
-    UNICODE_MN, UNICODE_MC, UNICODE_ME,
-    UNICODE_ND, UNICODE_NL, UNICODE_NO,
-    UNICODE_PC, UNICODE_PD, UNICODE_PS, UNICODE_PE,
-    UNICODE_PI, UNICODE_PF, UNICODE_PO,
-    UNICODE_SM, UNICODE_SC, UNICODE_SK, UNICODE_SO,
-    UNICODE_ZS, UNICODE_ZL, UNICODE_ZP,
-    UNICODE_CC, UNICODE_CF, UNICODE_CS, UNICODE_CO, UNICODE_CN
+  UNICODE_LU,
+  UNICODE_LL,
+  UNICODE_LT,
+  UNICODE_LM,
+  UNICODE_LO,
+  UNICODE_MN,
+  UNICODE_MC,
+  UNICODE_ME,
+  UNICODE_ND,
+  UNICODE_NL,
+  UNICODE_NO,
+  UNICODE_PC,
+  UNICODE_PD,
+  UNICODE_PS,
+  UNICODE_PE,
+  UNICODE_PI,
+  UNICODE_PF,
+  UNICODE_PO,
+  UNICODE_SM,
+  UNICODE_SC,
+  UNICODE_SK,
+  UNICODE_SO,
+  UNICODE_ZS,
+  UNICODE_ZL,
+  UNICODE_ZP,
+  UNICODE_CC,
+  UNICODE_CF,
+  UNICODE_CS,
+  UNICODE_CO,
+  UNICODE_CN
 } unicode_category;
 
 /**
@@ -104,8 +126,7 @@ unicode_codepoint unicode_foldcase(unicode_codepoint cp);
 uint8_t *unicode_upcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
 
 /** Like unicode_upcase_utf8(), with the full lowercase mapping. */
-uint8_t *unicode_downcase_utf8(const uint8_t *s, size_t len,
-                               size_t *out_len);
+uint8_t *unicode_downcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
 
 /**
  * Applies full Unicode case folding to a UTF-8 string.

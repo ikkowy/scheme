@@ -59,7 +59,6 @@ void chainbuf_truncate(chainbuf *b, size_t size);
  *                chainbuf_size().
  * @param dst     Receives @p len bytes.
  */
-void chainbuf_read(const chainbuf *b, size_t offset, size_t len,
-                   uint8_t *dst);
+void chainbuf_read(const chainbuf *b, size_t offset, size_t len, uint8_t *dst);
 
 #endif

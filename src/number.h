@@ -20,79 +20,69 @@
 #include <stdint.h>
 
 typedef struct {
-    scheme__object header;
-    bigint *value;
+  scheme__object header;
+  bigint *value;
 } scheme__bignum;
 
 typedef struct {
-    scheme__object header;
-    scheme_value numerator;
-    scheme_value denominator;
+  scheme__object header;
+  scheme_value numerator;
+  scheme_value denominator;
 } scheme__ratnum;
 
 typedef struct {
-    scheme__object header;
-    double value;
+  scheme__object header;
+  double value;
 } scheme__flonum;
 
 typedef struct {
-    scheme__object header;
-    scheme_value real;
-    scheme_value imag;
+  scheme__object header;
+  scheme_value real;
+  scheme_value imag;
 } scheme__compnum;
 
-static inline bool scheme__is_object_type(scheme_value v, scheme_type type)
-{
-    return scheme__is_object(v) && scheme__object_of(v)->type == type;
+static inline bool scheme__is_object_type(scheme_value v, scheme_type type) {
+  return scheme__is_object(v) && scheme__object_of(v)->type == type;
 }
 
-static inline bool scheme_is_bignum(scheme_value v)
-{
-    return scheme__is_object_type(v, SCHEME_TYPE_BIGNUM);
+static inline bool scheme_is_bignum(scheme_value v) {
+  return scheme__is_object_type(v, SCHEME_TYPE_BIGNUM);
 }
 
-static inline bool scheme_is_ratnum(scheme_value v)
-{
-    return scheme__is_object_type(v, SCHEME_TYPE_RATNUM);
+static inline bool scheme_is_ratnum(scheme_value v) {
+  return scheme__is_object_type(v, SCHEME_TYPE_RATNUM);
 }
 
-static inline bool scheme_is_flonum(scheme_value v)
-{
-    return scheme__is_object_type(v, SCHEME_TYPE_FLONUM);
+static inline bool scheme_is_flonum(scheme_value v) {
+  return scheme__is_object_type(v, SCHEME_TYPE_FLONUM);
 }
 
-static inline bool scheme_is_compnum(scheme_value v)
-{
-    return scheme__is_object_type(v, SCHEME_TYPE_COMPNUM);
+static inline bool scheme_is_compnum(scheme_value v) {
+  return scheme__is_object_type(v, SCHEME_TYPE_COMPNUM);
 }
 
-static inline bool scheme_is_exact_integer(scheme_value v)
-{
-    return scheme_is_fixnum(v) || scheme_is_bignum(v);
+static inline bool scheme_is_exact_integer(scheme_value v) {
+  return scheme_is_fixnum(v) || scheme_is_bignum(v);
 }
 
-static inline bool scheme_is_exact_rational(scheme_value v)
-{
-    return scheme_is_exact_integer(v) || scheme_is_ratnum(v);
+static inline bool scheme_is_exact_rational(scheme_value v) {
+  return scheme_is_exact_integer(v) || scheme_is_ratnum(v);
 }
 
-static inline bool scheme_is_real(scheme_value v)
-{
-    return scheme_is_exact_rational(v) || scheme_is_flonum(v);
+static inline bool scheme_is_real(scheme_value v) {
+  return scheme_is_exact_rational(v) || scheme_is_flonum(v);
 }
 
-static inline bool scheme_is_number(scheme_value v)
-{
-    return scheme_is_real(v) || scheme_is_compnum(v);
+static inline bool scheme_is_number(scheme_value v) {
+  return scheme_is_real(v) || scheme_is_compnum(v);
 }
 
 /** v must be a number. */
-static inline bool scheme_is_exact(scheme_value v)
-{
-    assert(scheme_is_number(v));
-    if (scheme_is_compnum(v))
-        v = ((const scheme__compnum *)scheme__object_of(v))->real;
-    return !scheme_is_flonum(v);
+static inline bool scheme_is_exact(scheme_value v) {
+  assert(scheme_is_number(v));
+  if (scheme_is_compnum(v))
+    v = ((const scheme__compnum *)scheme__object_of(v))->real;
+  return !scheme_is_flonum(v);
 }
 
 /**
@@ -142,8 +132,7 @@ bool scheme_real_to_double(scheme_value v, double *out);
 /**
  * Returns the inexact number nearest to z. On failure *out is unchanged.
  */
-scheme_status scheme_inexact(scheme_gc *gc, scheme_value z,
-                             scheme_value *out);
+scheme_status scheme_inexact(scheme_gc *gc, scheme_value z, scheme_value *out);
 
 /**
  * Returns the exact number with the same value as z. Infinities and NaNs
@@ -176,40 +165,34 @@ bool scheme__ratio_to_double(const bigint *n, const bigint *d, double *out);
 bool scheme__double_to_exact(scheme_gc *gc, double x, scheme_value *out);
 
 /** The value of a bignum, which must not be modified. */
-static inline const bigint *scheme_bignum_value(scheme_value v)
-{
-    assert(scheme_is_bignum(v));
-    return ((const scheme__bignum *)scheme__object_of(v))->value;
+static inline const bigint *scheme_bignum_value(scheme_value v) {
+  assert(scheme_is_bignum(v));
+  return ((const scheme__bignum *)scheme__object_of(v))->value;
 }
 
-static inline scheme_value scheme_ratnum_numerator(scheme_value v)
-{
-    assert(scheme_is_ratnum(v));
-    return ((const scheme__ratnum *)scheme__object_of(v))->numerator;
+static inline scheme_value scheme_ratnum_numerator(scheme_value v) {
+  assert(scheme_is_ratnum(v));
+  return ((const scheme__ratnum *)scheme__object_of(v))->numerator;
 }
 
-static inline scheme_value scheme_ratnum_denominator(scheme_value v)
-{
-    assert(scheme_is_ratnum(v));
-    return ((const scheme__ratnum *)scheme__object_of(v))->denominator;
+static inline scheme_value scheme_ratnum_denominator(scheme_value v) {
+  assert(scheme_is_ratnum(v));
+  return ((const scheme__ratnum *)scheme__object_of(v))->denominator;
 }
 
-static inline double scheme_flonum_value(scheme_value v)
-{
-    assert(scheme_is_flonum(v));
-    return ((const scheme__flonum *)scheme__object_of(v))->value;
+static inline double scheme_flonum_value(scheme_value v) {
+  assert(scheme_is_flonum(v));
+  return ((const scheme__flonum *)scheme__object_of(v))->value;
 }
 
-static inline scheme_value scheme_compnum_real(scheme_value v)
-{
-    assert(scheme_is_compnum(v));
-    return ((const scheme__compnum *)scheme__object_of(v))->real;
+static inline scheme_value scheme_compnum_real(scheme_value v) {
+  assert(scheme_is_compnum(v));
+  return ((const scheme__compnum *)scheme__object_of(v))->real;
 }
 
-static inline scheme_value scheme_compnum_imag(scheme_value v)
-{
-    assert(scheme_is_compnum(v));
-    return ((const scheme__compnum *)scheme__object_of(v))->imag;
+static inline scheme_value scheme_compnum_imag(scheme_value v) {
+  assert(scheme_is_compnum(v));
+  return ((const scheme__compnum *)scheme__object_of(v))->imag;
 }
 
 #endif

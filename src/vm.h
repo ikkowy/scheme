@@ -42,8 +42,7 @@ scheme_value scheme_vm_environment(const scheme_vm *vm);
  *         for an exception no handler took, or SCHEME_ERROR_OUT_OF_MEMORY.
  */
 scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
-                             const scheme_source_map *map,
-                             scheme_value *result,
+                             const scheme_source_map *map, scheme_value *result,
                              scheme_syntax_error *error);
 
 /** Calls a procedure with a list of arguments, like scheme_vm_eval(). */

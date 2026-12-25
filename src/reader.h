@@ -18,28 +18,28 @@
 typedef struct scheme_source_map scheme_source_map;
 
 typedef enum {
-    /* The lexer_error field says which. */
-    SCHEME_READ_ERROR_LEXICAL,
-    SCHEME_READ_ERROR_UNEXPECTED_CLOSE,
-    SCHEME_READ_ERROR_UNEXPECTED_DOT,
-    /* Only one datum may follow a dot. */
-    SCHEME_READ_ERROR_DATUM_AFTER_DOT,
-    /* The input ends inside a datum. */
-    SCHEME_READ_ERROR_UNEXPECTED_EOF,
-    /* Number syntax without a value, such as 1/0. */
-    SCHEME_READ_ERROR_INVALID_NUMBER,
-    /* A bytevector element that is not an exact integer from 0 to 255. */
-    SCHEME_READ_ERROR_INVALID_BYTE,
-    SCHEME_READ_ERROR_UNDEFINED_LABEL,
-    SCHEME_READ_ERROR_DUPLICATE_LABEL,
-    /* A label that stands for nothing but itself, such as #0=#0#. */
-    SCHEME_READ_ERROR_LABEL_LOOP
+  /* The lexer_error field says which. */
+  SCHEME_READ_ERROR_LEXICAL,
+  SCHEME_READ_ERROR_UNEXPECTED_CLOSE,
+  SCHEME_READ_ERROR_UNEXPECTED_DOT,
+  /* Only one datum may follow a dot. */
+  SCHEME_READ_ERROR_DATUM_AFTER_DOT,
+  /* The input ends inside a datum. */
+  SCHEME_READ_ERROR_UNEXPECTED_EOF,
+  /* Number syntax without a value, such as 1/0. */
+  SCHEME_READ_ERROR_INVALID_NUMBER,
+  /* A bytevector element that is not an exact integer from 0 to 255. */
+  SCHEME_READ_ERROR_INVALID_BYTE,
+  SCHEME_READ_ERROR_UNDEFINED_LABEL,
+  SCHEME_READ_ERROR_DUPLICATE_LABEL,
+  /* A label that stands for nothing but itself, such as #0=#0#. */
+  SCHEME_READ_ERROR_LABEL_LOOP
 } scheme_read_error_kind;
 
 typedef struct {
-    scheme_read_error_kind kind;
-    scheme_lexer_position position;
-    scheme_lexer_error lexer_error;
+  scheme_read_error_kind kind;
+  scheme_lexer_position position;
+  scheme_lexer_error lexer_error;
 } scheme_read_error;
 
 /** Returns NULL on allocation failure. */
@@ -64,8 +64,7 @@ bool scheme_source_map_find(const scheme_source_map *map, scheme_value datum,
                             scheme_lexer_position *out);
 
 /** Where the datum in the car of a pair of a list begins. */
-bool scheme_source_map_find_car(const scheme_source_map *map,
-                                scheme_value pair,
+bool scheme_source_map_find_car(const scheme_source_map *map, scheme_value pair,
                                 scheme_lexer_position *out);
 
 /** A short English description of the error. */

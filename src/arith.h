@@ -14,11 +14,11 @@
 #include "number.h"
 
 typedef enum {
-    SCHEME_ORDER_LESS = -1,
-    SCHEME_ORDER_EQUAL = 0,
-    SCHEME_ORDER_GREATER = 1,
-    /* At least one of the numbers is a NaN. */
-    SCHEME_ORDER_UNORDERED = 2
+  SCHEME_ORDER_LESS = -1,
+  SCHEME_ORDER_EQUAL = 0,
+  SCHEME_ORDER_GREATER = 1,
+  /* At least one of the numbers is a NaN. */
+  SCHEME_ORDER_UNORDERED = 2
 } scheme_order;
 
 /** Whether v is a number with an integer value, such as 2 or 2.0. */
@@ -120,18 +120,16 @@ scheme_status scheme_denominator(scheme_gc *gc, scheme_value q,
 
 scheme_status scheme_floor(scheme_gc *gc, scheme_value x, scheme_value *out);
 
-scheme_status scheme_ceiling(scheme_gc *gc, scheme_value x,
-                             scheme_value *out);
+scheme_status scheme_ceiling(scheme_gc *gc, scheme_value x, scheme_value *out);
 
-scheme_status scheme_truncate(scheme_gc *gc, scheme_value x,
-                              scheme_value *out);
+scheme_status scheme_truncate(scheme_gc *gc, scheme_value x, scheme_value *out);
 
 /** Rounds to the nearest integer, and to even on a tie. */
 scheme_status scheme_round(scheme_gc *gc, scheme_value x, scheme_value *out);
 
 /** The simplest rational that differs from x by no more than y. */
-scheme_status scheme_rationalize(scheme_gc *gc, scheme_value x,
-                                 scheme_value y, scheme_value *out);
+scheme_status scheme_rationalize(scheme_gc *gc, scheme_value x, scheme_value y,
+                                 scheme_value *out);
 
 scheme_status scheme_exp(scheme_gc *gc, scheme_value z, scheme_value *out);
 
@@ -139,8 +137,8 @@ scheme_status scheme_exp(scheme_gc *gc, scheme_value z, scheme_value *out);
 scheme_status scheme_log(scheme_gc *gc, scheme_value z, scheme_value *out);
 
 /** The logarithm of z to the given base. */
-scheme_status scheme_log_base(scheme_gc *gc, scheme_value z,
-                              scheme_value base, scheme_value *out);
+scheme_status scheme_log_base(scheme_gc *gc, scheme_value z, scheme_value base,
+                              scheme_value *out);
 
 scheme_status scheme_sin(scheme_gc *gc, scheme_value z, scheme_value *out);
 
@@ -169,8 +167,7 @@ scheme_status scheme_sqrt(scheme_gc *gc, scheme_value z, scheme_value *out);
  * largest possible root. Negative k is out of range.
  */
 scheme_status scheme_exact_integer_sqrt(scheme_gc *gc, scheme_value k,
-                                        scheme_value *root,
-                                        scheme_value *rest);
+                                        scheme_value *root, scheme_value *rest);
 
 /**
  * z1 raised to the power z2. An exact base and an exact integer exponent

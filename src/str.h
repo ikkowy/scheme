@@ -16,10 +16,10 @@
 #include <stdint.h>
 
 typedef struct {
-    scheme__object header;
-    uint8_t width;          /* bytes per character: 1, 2 or 4 */
-    size_t length;          /* in characters */
-    void *data;             /* NULL if the string is empty */
+  scheme__object header;
+  uint8_t width; /* bytes per character: 1, 2 or 4 */
+  size_t length; /* in characters */
+  void *data;    /* NULL if the string is empty */
 } scheme__string;
 
 /** @return false if memory is exhausted; *out is then unchanged. */
@@ -39,14 +39,12 @@ bool scheme_make_string_utf8(scheme_gc *gc, const uint8_t *s, size_t len,
  *
  * @return false if memory is exhausted; *out is then unchanged.
  */
-bool scheme_make_string_codepoints(scheme_gc *gc,
-                                   const unicode_codepoint *cps,
+bool scheme_make_string_codepoints(scheme_gc *gc, const unicode_codepoint *cps,
                                    size_t length, scheme_value *out);
 
-static inline bool scheme_is_string(scheme_value v)
-{
-    return scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_STRING;
+static inline bool scheme_is_string(scheme_value v) {
+  return scheme__is_object(v) &&
+         scheme__object_of(v)->type == SCHEME_TYPE_STRING;
 }
 
 size_t scheme_string_length(scheme_value s);

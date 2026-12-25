@@ -15,8 +15,7 @@
  * too large to compute exactly yield SCHEME_ERROR_RESTRICTION.
  */
 scheme_status scheme_number_from_utf8(scheme_gc *gc, const uint8_t *s,
-                                      size_t len, int radix,
-                                      scheme_value *out);
+                                      size_t len, int radix, scheme_value *out);
 
 /**
  * Writes z in the given radix, which must be 2, 8, 10 or 16, and 10 for

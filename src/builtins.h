@@ -10,10 +10,10 @@
 #include "vm.h"
 
 typedef struct {
-    const char *name;
-    scheme_primitive_fn *fn;
-    size_t min_args;
-    size_t max_args;
+  const char *name;
+  scheme_primitive_fn *fn;
+  size_t min_args;
+  size_t max_args;
 } scheme__builtin;
 
 extern const scheme__builtin scheme__base_builtins[];
@@ -39,13 +39,13 @@ extern const size_t scheme__prelude_size;
 
 /* Registers of the machine that the standard procedures use. */
 typedef enum {
-    SCHEME__VM_WINDERS,         /* the dynamic-wind entries in effect */
-    SCHEME__VM_HANDLERS,        /* the exception handlers in effect */
-    SCHEME__VM_INPUT,
-    SCHEME__VM_OUTPUT,
-    SCHEME__VM_ERROR,
-    SCHEME__VM_COMMAND_LINE,    /* a list of strings */
-    SCHEME__VM_REGISTER_COUNT
+  SCHEME__VM_WINDERS,  /* the dynamic-wind entries in effect */
+  SCHEME__VM_HANDLERS, /* the exception handlers in effect */
+  SCHEME__VM_INPUT,
+  SCHEME__VM_OUTPUT,
+  SCHEME__VM_ERROR,
+  SCHEME__VM_COMMAND_LINE, /* a list of strings */
+  SCHEME__VM_REGISTER_COUNT
 } scheme__vm_register;
 
 scheme_gc *scheme__vm_gc(scheme_vm *vm);
@@ -94,10 +94,9 @@ scheme_lexer_position scheme__vm_position(const scheme_vm *vm);
 /* Helpers for checking arguments. */
 
 static inline scheme_status scheme__expect(scheme_vm *vm, bool ok,
-                                           size_t index)
-{
-    return ok ? SCHEME_OK
-              : scheme__vm_bad_argument(vm, index, SCHEME_ERROR_WRONG_TYPE);
+                                           size_t index) {
+  return ok ? SCHEME_OK
+            : scheme__vm_bad_argument(vm, index, SCHEME_ERROR_WRONG_TYPE);
 }
 
 /** Argument index as an exact integer from 0 to limit. */
@@ -122,20 +121,19 @@ scheme_value scheme__port_argument(scheme_vm *vm, const scheme_value *args,
                                    scheme__vm_register r);
 
 /** Checks that a value may be modified. */
-static inline scheme_status scheme__mutable(scheme_vm *vm,
-                                            scheme_value v, size_t index)
-{
-    return scheme_is_immutable(v)
-               ? scheme__vm_bad_argument(vm, index, SCHEME_ERROR_IMMUTABLE)
-               : SCHEME_OK;
+static inline scheme_status scheme__mutable(scheme_vm *vm, scheme_value v,
+                                            size_t index) {
+  return scheme_is_immutable(v)
+             ? scheme__vm_bad_argument(vm, index, SCHEME_ERROR_IMMUTABLE)
+             : SCHEME_OK;
 }
 
 /** The length of a proper list, false for other values. */
 bool scheme__list_length(scheme_value v, size_t *out);
 
 /** Builds a list of count values, which must be reachable from roots. */
-bool scheme__list_from(scheme_gc *gc, const scheme_value *values,
-                       size_t count, scheme_value *out);
+bool scheme__list_from(scheme_gc *gc, const scheme_value *values, size_t count,
+                       scheme_value *out);
 
 /** Corresponds to eqv? in Scheme. */
 bool scheme__is_eqv(scheme_value a, scheme_value b);

@@ -22,66 +22,66 @@
 typedef struct scheme_lexer scheme_lexer;
 
 typedef enum {
-    SCHEME_TOKEN_LPAREN,            /* ( */
-    SCHEME_TOKEN_RPAREN,            /* ) */
-    SCHEME_TOKEN_VECTOR_START,      /* #( */
-    SCHEME_TOKEN_BYTEVECTOR_START,  /* #u8( */
-    SCHEME_TOKEN_QUOTE,             /* ' */
-    SCHEME_TOKEN_QUASIQUOTE,        /* ` */
-    SCHEME_TOKEN_UNQUOTE,           /* , */
-    SCHEME_TOKEN_UNQUOTE_SPLICING,  /* ,@ */
-    SCHEME_TOKEN_DOT,               /* . */
-    SCHEME_TOKEN_DATUM_COMMENT,     /* #; */
-    SCHEME_TOKEN_LABEL_DEF,         /* #n= */
-    SCHEME_TOKEN_LABEL_REF,         /* #n# */
-    SCHEME_TOKEN_BOOLEAN,
-    SCHEME_TOKEN_CHARACTER,
-    SCHEME_TOKEN_NUMBER,
-    SCHEME_TOKEN_STRING,
-    SCHEME_TOKEN_IDENTIFIER,
-    SCHEME_TOKEN_INCOMPLETE,
-    SCHEME_TOKEN_EOF,
-    SCHEME_TOKEN_ERROR
+  SCHEME_TOKEN_LPAREN,           /* ( */
+  SCHEME_TOKEN_RPAREN,           /* ) */
+  SCHEME_TOKEN_VECTOR_START,     /* #( */
+  SCHEME_TOKEN_BYTEVECTOR_START, /* #u8( */
+  SCHEME_TOKEN_QUOTE,            /* ' */
+  SCHEME_TOKEN_QUASIQUOTE,       /* ` */
+  SCHEME_TOKEN_UNQUOTE,          /* , */
+  SCHEME_TOKEN_UNQUOTE_SPLICING, /* ,@ */
+  SCHEME_TOKEN_DOT,              /* . */
+  SCHEME_TOKEN_DATUM_COMMENT,    /* #; */
+  SCHEME_TOKEN_LABEL_DEF,        /* #n= */
+  SCHEME_TOKEN_LABEL_REF,        /* #n# */
+  SCHEME_TOKEN_BOOLEAN,
+  SCHEME_TOKEN_CHARACTER,
+  SCHEME_TOKEN_NUMBER,
+  SCHEME_TOKEN_STRING,
+  SCHEME_TOKEN_IDENTIFIER,
+  SCHEME_TOKEN_INCOMPLETE,
+  SCHEME_TOKEN_EOF,
+  SCHEME_TOKEN_ERROR
 } scheme_token_type;
 
 typedef enum {
-    SCHEME_LEXER_ERROR_INVALID_UTF8,
-    SCHEME_LEXER_ERROR_RESERVED_CHAR,       /* [ ] { } */
-    SCHEME_LEXER_ERROR_INVALID_TOKEN,       /* neither number nor identifier */
-    SCHEME_LEXER_ERROR_INVALID_HASH_SYNTAX, /* e.g. #z */
-    SCHEME_LEXER_ERROR_INVALID_DIRECTIVE,   /* #! other than (no-)fold-case */
-    SCHEME_LEXER_ERROR_INVALID_CHARACTER,   /* e.g. #\nonsense */
-    SCHEME_LEXER_ERROR_INVALID_ESCAPE,
-    SCHEME_LEXER_ERROR_INVALID_LABEL,       /* number too large */
-    SCHEME_LEXER_ERROR_UNTERMINATED_STRING,
-    SCHEME_LEXER_ERROR_UNTERMINATED_IDENTIFIER,
-    SCHEME_LEXER_ERROR_UNTERMINATED_COMMENT,
-    SCHEME_LEXER_ERROR_OUT_OF_MEMORY
+  SCHEME_LEXER_ERROR_INVALID_UTF8,
+  SCHEME_LEXER_ERROR_RESERVED_CHAR,       /* [ ] { } */
+  SCHEME_LEXER_ERROR_INVALID_TOKEN,       /* neither number nor identifier */
+  SCHEME_LEXER_ERROR_INVALID_HASH_SYNTAX, /* e.g. #z */
+  SCHEME_LEXER_ERROR_INVALID_DIRECTIVE,   /* #! other than (no-)fold-case */
+  SCHEME_LEXER_ERROR_INVALID_CHARACTER,   /* e.g. #\nonsense */
+  SCHEME_LEXER_ERROR_INVALID_ESCAPE,
+  SCHEME_LEXER_ERROR_INVALID_LABEL, /* number too large */
+  SCHEME_LEXER_ERROR_UNTERMINATED_STRING,
+  SCHEME_LEXER_ERROR_UNTERMINATED_IDENTIFIER,
+  SCHEME_LEXER_ERROR_UNTERMINATED_COMMENT,
+  SCHEME_LEXER_ERROR_OUT_OF_MEMORY
 } scheme_lexer_error;
 
 /** Position in the input; line and column count from 1, columns in code
  *  points. */
 typedef struct {
-    size_t line;
-    size_t column;
+  size_t line;
+  size_t column;
 } scheme_lexer_position;
 
 typedef struct {
-    scheme_token_type type;
-    scheme_lexer_position start;
+  scheme_token_type type;
+  scheme_lexer_position start;
 
-    /** Text of numbers, strings and identifiers, read with
-     *  scheme_lexer_text(). Escapes are resolved; numbers keep their
-     *  spelling. */
-    size_t text_offset;
-    size_t text_len;
+  /** Text of numbers, strings and identifiers, read with
+   *  scheme_lexer_text(). Escapes are resolved; numbers keep their
+   *  spelling. */
+  size_t text_offset;
+  size_t text_len;
 
-    union {
-        bool boolean;                 /**< SCHEME_TOKEN_BOOLEAN */
-        unicode_codepoint character;  /**< SCHEME_TOKEN_CHARACTER */
-        size_t label;                 /**< SCHEME_TOKEN_LABEL_DEF/_REF */
-        scheme_lexer_error error;     /**< SCHEME_TOKEN_ERROR */
-    } value;
+  union {
+    bool boolean;                /**< SCHEME_TOKEN_BOOLEAN */
+    unicode_codepoint character; /**< SCHEME_TOKEN_CHARACTER */
+    size_t label;                /**< SCHEME_TOKEN_LABEL_DEF/_REF */
+    scheme_lexer_error error;    /**< SCHEME_TOKEN_ERROR */
+  } value;
 } scheme_token;
 
 /** A short English description of the error. */
@@ -143,8 +143,7 @@ void scheme_lexer_set_fold_case(scheme_lexer *lx, bool fold_case);
  * Returns the input that no returned token covers yet. It stays valid until
  * the next call of scheme_lexer_feed() or scheme_lexer_restart().
  */
-const uint8_t *scheme_lexer_pending_input(const scheme_lexer *lx,
-                                          size_t *len);
+const uint8_t *scheme_lexer_pending_input(const scheme_lexer *lx, size_t *len);
 
 /** Whether the UTF-8 text reads as an identifier without vertical lines. */
 bool scheme_lexer_is_identifier_utf8(const uint8_t *s, size_t len);

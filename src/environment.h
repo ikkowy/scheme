@@ -12,30 +12,28 @@
 #include "idmap.h"
 
 typedef struct {
-    scheme__object header;
-    idmap *cells;               /* symbol to cell */
-    idmap *imported;            /* symbol to the cell it was imported as */
-    /* Where the standard procedures live unchanged; #f for this one. */
-    scheme_value system;
+  scheme__object header;
+  idmap *cells;    /* symbol to cell */
+  idmap *imported; /* symbol to the cell it was imported as */
+  /* Where the standard procedures live unchanged; #f for this one. */
+  scheme_value system;
 } scheme__environment;
 
 typedef struct {
-    scheme__object header;
-    scheme_value name;
-    scheme_value value;         /* unassigned while unbound */
+  scheme__object header;
+  scheme_value name;
+  scheme_value value; /* unassigned while unbound */
 } scheme__cell;
 
-static inline bool scheme_is_environment(scheme_value v)
-{
-    return scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_ENVIRONMENT;
+static inline bool scheme_is_environment(scheme_value v) {
+  return scheme__is_object(v) &&
+         scheme__object_of(v)->type == SCHEME_TYPE_ENVIRONMENT;
 }
 
-static inline scheme__cell *scheme__cell_of(scheme_value v)
-{
-    assert(scheme__is_object(v)
-           && scheme__object_of(v)->type == SCHEME_TYPE_CELL);
-    return (scheme__cell *)scheme__object_of(v);
+static inline scheme__cell *scheme__cell_of(scheme_value v) {
+  assert(scheme__is_object(v) &&
+         scheme__object_of(v)->type == SCHEME_TYPE_CELL);
+  return (scheme__cell *)scheme__object_of(v);
 }
 
 /** @return false if memory is exhausted; *out is then unchanged. */
@@ -49,10 +47,9 @@ bool scheme_make_environment(scheme_gc *gc, scheme_value *out);
 bool scheme__environment_cell(scheme_gc *gc, scheme_value env,
                               scheme_value symbol, scheme_value *out);
 
-static inline scheme__environment *scheme__environment_of(scheme_value v)
-{
-    assert(scheme_is_environment(v));
-    return (scheme__environment *)scheme__object_of(v);
+static inline scheme__environment *scheme__environment_of(scheme_value v) {
+  assert(scheme_is_environment(v));
+  return (scheme__environment *)scheme__object_of(v);
 }
 
 /** Stores value in a cell, as every store into a cell must happen. */
