@@ -98,6 +98,38 @@ bool scheme__environment_own_cell(scheme_gc *gc, scheme_value env,
   return scheme__environment_cell(gc, env, symbol, out);
 }
 
+scheme__environment_entry scheme__environment_save(scheme_value env,
+                                                   scheme_value symbol) {
+  const scheme__environment *e = environment_of(env);
+  uintptr_t cell = scheme_false(), imported = scheme_false();
+  idmap_get(e->cells, symbol, &cell);
+  if (e->imported != NULL)
+    idmap_get(e->imported, symbol, &imported);
+  return (scheme__environment_entry){cell, imported};
+}
+
+/* Puts back an entry of a map; one that is there takes no memory. */
+static void restore_in(idmap *map, scheme_value symbol, scheme_value value) {
+  if (scheme_is_false(value)) {
+    idmap_remove(map, symbol);
+  } else {
+    bool ok = idmap_put(map, symbol, value);
+    assert(ok);
+    (void)ok;
+  }
+}
+
+void scheme__environment_restore(scheme_gc *gc, scheme_value env,
+                                 scheme_value symbol,
+                                 scheme__environment_entry entry) {
+  scheme__environment *e = environment_of(env);
+  restore_in(e->cells, symbol, entry.cell);
+  if (!scheme_is_false(entry.cell))
+    scheme__gc_write_barrier(gc, &e->header, entry.cell);
+  if (e->imported != NULL)
+    restore_in(e->imported, symbol, entry.imported);
+}
+
 bool scheme__environment_find(scheme_value env, scheme_value symbol,
                               scheme_value *out) {
   uintptr_t cell;

@@ -43,6 +43,9 @@ bool idmap_get(const idmap *map, uintptr_t key, uintptr_t *value);
  */
 bool idmap_put(idmap *map, uintptr_t key, uintptr_t value);
 
+/** Removes key if it is there, which takes no memory. */
+void idmap_remove(idmap *map, uintptr_t key);
+
 size_t idmap_count(const idmap *map);
 
 /** The bytes the map occupies, including its own structure. */

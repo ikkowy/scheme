@@ -27,6 +27,10 @@ enum {
   MAX_NURSERY_GROWTH = 8,
   /* The heap may grow to this many nurseries before a major collection. */
   MIN_MAJOR_NURSERIES = 4,
+  /* Under a limit, the nursery takes at most this part of it... */
+  LIMIT_NURSERIES = 16,
+  /* ...but no less than this. */
+  MIN_NURSERY_SIZE = 64 * 1024,
   /* Survivor and old-space blocks. */
   BLOCK_SIZE = 256 * 1024,
   /* Larger objects are pinned rather than copied. */
@@ -684,6 +688,17 @@ static void refresh(scheme_gc *gc) {
   gc->head.limit = gc->head.bump + (room < budget ? room : budget);
 }
 
+/*
+ * Sets the heap size that calls for a major collection, but halfway to the
+ * limit at most, so that garbage born old, such as ports and code, goes
+ * while there is room for what cannot collect, such as the compiler.
+ */
+static void set_major_threshold(scheme_gc *gc, size_t bytes) {
+  size_t room = gc->limit > gc->allocated ? gc->limit - gc->allocated : 0;
+  size_t most = gc->allocated + room / 2;
+  gc->major_threshold = bytes < most ? bytes : most;
+}
+
 static void collect(scheme_gc *gc, bool major) {
   if (gc->inhibit > 0 || gc->collecting)
     return;
@@ -753,7 +768,8 @@ static void collect(scheme_gc *gc, bool major) {
   gc->object_count -= from_count - gc->copied_count;
   if (major) {
     size_t least = gc->base_nursery_size * MIN_MAJOR_NURSERIES;
-    gc->major_threshold = gc->allocated > least / 2 ? gc->allocated * 2 : least;
+    set_major_threshold(gc,
+                        gc->allocated > least / 2 ? gc->allocated * 2 : least);
   } else {
     adapt_nursery(gc, young);
   }
@@ -766,6 +782,14 @@ static void collect(scheme_gc *gc, bool major) {
 }
 
 void scheme_gc_collect(scheme_gc *gc) { collect(gc, true); }
+
+void scheme__gc_collect_if_due(scheme_gc *gc) {
+  flush(gc);
+  bool major = gc->allocated > gc->major_threshold;
+  if (major || gc->young_bytes > gc->nursery_size)
+    collect(gc, major);
+  refresh(gc);
+}
 
 void scheme__gc_collect_minor(scheme_gc *gc) { collect(gc, false); }
 
@@ -930,7 +954,13 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size) {
 void scheme__gc_set_limit(scheme_gc *gc, size_t bytes) {
   flush(gc);
   gc->limit = bytes;
+  set_major_threshold(gc, gc->major_threshold);
   refresh(gc);
+  size_t nursery = bytes / LIMIT_NURSERIES;
+  if (nursery < MIN_NURSERY_SIZE)
+    nursery = MIN_NURSERY_SIZE;
+  if (nursery < gc->base_nursery_size)
+    scheme__gc_set_nursery_size(gc, nursery);
 }
 
 void scheme__gc_account(scheme_gc *gc, size_t size) {
@@ -966,6 +996,47 @@ void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size) {
   assert(size <= gc->allocated);
   gc->allocated -= size;
   free(buffer);
+}
+
+/* Precedes a temporary buffer, keeping it aligned for any type. */
+typedef union {
+  struct {
+    scheme_gc *gc;
+    size_t size; /* header included */
+  } h;
+  max_align_t align;
+} temp_header;
+
+void *scheme__gc_temp_malloc(scheme_gc *gc, size_t size) {
+  return scheme__gc_temp_realloc(gc, NULL, size);
+}
+
+void *scheme__gc_temp_realloc(scheme_gc *gc, void *buffer, size_t size) {
+  temp_header *old = buffer != NULL ? (temp_header *)buffer - 1 : NULL;
+  size_t old_size = old != NULL ? old->h.size : 0;
+  if (size > SIZE_MAX - sizeof(temp_header))
+    return NULL;
+  size += sizeof(temp_header);
+  if (size > old_size && !scheme__gc_charge(gc, size - old_size))
+    return NULL;
+  temp_header *p = realloc(old, size);
+  if (p == NULL) {
+    if (size > old_size)
+      gc->allocated -= size - old_size;
+    return NULL;
+  }
+  if (size < old_size)
+    gc->allocated -= old_size - size;
+  p->h.gc = gc;
+  p->h.size = size;
+  return p + 1;
+}
+
+void scheme__gc_temp_free(void *buffer) {
+  if (buffer == NULL)
+    return;
+  temp_header *p = (temp_header *)buffer - 1;
+  scheme__gc_release(p->h.gc, p, p->h.size);
 }
 
 /* Whether the old objects of a space refer to young ones unremembered. */
@@ -1134,7 +1205,7 @@ void scheme__gc_set_nursery_size(scheme_gc *gc, size_t bytes) {
   flush(gc);
   gc->base_nursery_size = bytes;
   gc->nursery_size = bytes;
-  gc->major_threshold = bytes * MIN_MAJOR_NURSERIES;
+  set_major_threshold(gc, bytes * MIN_MAJOR_NURSERIES);
   if (gc->eden.first == NULL || gc->eden.first->used == 0) {
     chunk *old = gc->eden.first;
     gc->eden = (space){0};

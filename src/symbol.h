@@ -27,7 +27,12 @@ struct scheme__symbol_table {
   scheme__symbol **slots;
   size_t cap; /* zero or a power of two */
   size_t count;
+  uint64_t key[2]; /* of the hash; zeros unless set */
 };
+
+/** Sets the key of the hash of names, before any symbol is made. */
+void scheme__symbol_table_set_key(scheme__symbol_table *table,
+                                  const uint64_t key[2]);
 
 /**
  * Returns the symbol named by len bytes of valid UTF-8, creating it if it

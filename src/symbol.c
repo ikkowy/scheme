@@ -7,14 +7,58 @@
 
 enum { INITIAL_CAPACITY = 64 };
 
-/* FNV-1a */
-static size_t hash_bytes(const uint8_t *s, size_t len) {
-  uint64_t h = 14695981039346656037u;
-  for (size_t i = 0; i < len; i++) {
-    h ^= s[i];
-    h *= 1099511628211u;
+static uint64_t rotate(uint64_t x, int bits) {
+  return x << bits | x >> (64 - bits);
+}
+
+static void sip_round(uint64_t v[4]) {
+  v[0] += v[1];
+  v[1] = rotate(v[1], 13) ^ v[0];
+  v[0] = rotate(v[0], 32);
+  v[2] += v[3];
+  v[3] = rotate(v[3], 16) ^ v[2];
+  v[0] += v[3];
+  v[3] = rotate(v[3], 21) ^ v[0];
+  v[2] += v[1];
+  v[1] = rotate(v[1], 17) ^ v[2];
+  v[2] = rotate(v[2], 32);
+}
+
+static void sip_compress(uint64_t v[4], uint64_t m) {
+  v[3] ^= m;
+  sip_round(v);
+  v[0] ^= m;
+}
+
+/*
+ * SipHash-1-3, so that programs cannot make names of the same hash without
+ * knowing the key.
+ */
+static size_t hash_bytes(const uint64_t key[2], const uint8_t *s, size_t len) {
+  uint64_t v[4] = {key[0] ^ 0x736f6d6570736575u, key[1] ^ 0x646f72616e646f6du,
+                   key[0] ^ 0x6c7967656e657261u, key[1] ^ 0x7465646279746573u};
+  size_t whole = len - len % 8;
+  for (size_t i = 0; i < whole; i += 8) {
+    uint64_t m = 0;
+    for (size_t k = 8; k-- > 0;)
+      m = m << 8 | s[i + k];
+    sip_compress(v, m);
   }
-  return (size_t)h;
+  uint64_t last = (uint64_t)len << 56;
+  for (size_t k = 0; k < len % 8; k++)
+    last |= (uint64_t)s[whole + k] << (8 * k);
+  sip_compress(v, last);
+  v[2] ^= 0xff;
+  for (int k = 0; k < 3; k++)
+    sip_round(v);
+  return (size_t)(v[0] ^ v[1] ^ v[2] ^ v[3]);
+}
+
+void scheme__symbol_table_set_key(scheme__symbol_table *table,
+                                  const uint64_t key[2]) {
+  assert(table->count == 0);
+  table->key[0] = key[0];
+  table->key[1] = key[1];
 }
 
 static scheme__symbol *symbol_of(scheme_value v) {
@@ -72,7 +116,7 @@ bool scheme_intern_utf8(scheme_gc *gc, const uint8_t *name, size_t len,
                         scheme_value *out) {
   assert(unicode_is_valid_utf8(name, len));
   scheme__symbol_table *table = scheme__gc_symbols(gc);
-  size_t hash = hash_bytes(name, len);
+  size_t hash = hash_bytes(table->key, name, len);
 
   if (table->cap > 0) {
     scheme__symbol *sym = table->slots[find_slot(table, hash, name, len)];

@@ -83,8 +83,45 @@ static void test_iteration(void) {
   idmap_free(map);
 }
 
+static void test_removal(void) {
+  /* Few distinct keys, so that probe sequences overlap and wrap around. */
+  enum { KEYS = 24, STEPS = 200000 };
+  uintptr_t expected[KEYS + 1] = {0};
+  bool present[KEYS + 1] = {false};
+  size_t count = 0;
+  uint32_t state = 1;
+  idmap *map = idmap_new();
+  for (int step = 0; step < STEPS; step++) {
+    state = state * 1103515245u + 12345u;
+    uintptr_t key = 1 + (state >> 8) % KEYS;
+    if ((state >> 4) % 3 == 0) {
+      idmap_remove(map, key);
+      count -= present[key];
+      present[key] = false;
+    } else {
+      CHECK(idmap_put(map, key, step));
+      count += !present[key];
+      present[key] = true;
+      expected[key] = (uintptr_t)step;
+    }
+    CHECK_EQ_INT(idmap_count(map), count);
+    uintptr_t probe = 1 + (state >> 16) % KEYS, v;
+    CHECK(idmap_get(map, probe, &v) == present[probe]);
+    if (present[probe])
+      CHECK_EQ_INT(v, expected[probe]);
+  }
+  for (uintptr_t key = 1; key <= KEYS; key++) {
+    uintptr_t v;
+    CHECK(idmap_get(map, key, &v) == present[key]);
+  }
+  idmap_remove(map, KEYS + 1);
+  CHECK_EQ_INT(idmap_count(map), count);
+  idmap_free(map);
+}
+
 int main(void) {
   test_basic();
+  test_removal();
   test_growth();
   test_iteration();
   return CHECK_DONE();

@@ -73,6 +73,13 @@ void scheme_gc_free(scheme_gc *gc);
 /** Collects all objects, young and old. */
 void scheme_gc_collect(scheme_gc *gc);
 
+/**
+ * Collects if an allocation would, because the nursery is full or the heap
+ * has grown, so that the compiler and the reader, which put off
+ * collections, start with room. Objects may move.
+ */
+void scheme__gc_collect_if_due(scheme_gc *gc);
+
 /** Collects young objects only, unless the write barrier failed. */
 void scheme__gc_collect_minor(scheme_gc *gc);
 
@@ -117,6 +124,26 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size);
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size);
 
 /**
+ * Allocates a temporary buffer, such as a work stack, counted toward the
+ * heap like scheme__gc_charge(), so it may collect. The buffer remembers
+ * its size and collector, for scheme__gc_temp_free().
+ *
+ * @return NULL if memory is exhausted.
+ */
+void *scheme__gc_temp_malloc(scheme_gc *gc, size_t size);
+
+/**
+ * Resizes a buffer from scheme__gc_temp_malloc(), or allocates one if
+ * buffer is NULL.
+ *
+ * @return NULL if memory is exhausted; the buffer is then unchanged.
+ */
+void *scheme__gc_temp_realloc(scheme_gc *gc, void *buffer, size_t size);
+
+/** Frees a buffer from scheme__gc_temp_malloc(). Accepts NULL. */
+void scheme__gc_temp_free(void *buffer);
+
+/**
  * Counts size bytes like scheme__gc_account() if they stay within the
  * limit, without collecting, so that no object moves. Garbage not yet
  * collected counts, too.
@@ -136,7 +163,8 @@ bool scheme__gc_charge(scheme_gc *gc, size_t size);
  * Limits the bytes the heap may hold, buffers included; SIZE_MAX, the
  * default, means no limit. An allocation beyond it fails as if memory were
  * exhausted. The memory in use may be about twice the limit during a
- * collection, plus the nursery.
+ * collection, plus the nursery. Under a limit, the nursery shrinks and
+ * major collections come earlier.
  */
 void scheme__gc_set_limit(scheme_gc *gc, size_t bytes);
 

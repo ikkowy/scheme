@@ -78,6 +78,23 @@ bool scheme__environment_is_imported(scheme_value env, scheme_value symbol);
 bool scheme__environment_own_cell(scheme_gc *gc, scheme_value env,
                                   scheme_value symbol, scheme_value *out);
 
+/** What an environment holds for a variable, saved to restore it. */
+typedef struct {
+  scheme_value cell;     /* #f if there is none */
+  scheme_value imported; /* #f if the variable was not imported */
+} scheme__environment_entry;
+
+scheme__environment_entry scheme__environment_save(scheme_value env,
+                                                   scheme_value symbol);
+
+/**
+ * Restores what was saved. Since the environment has only gained entries
+ * in between, this takes no memory.
+ */
+void scheme__environment_restore(scheme_gc *gc, scheme_value env,
+                                 scheme_value symbol,
+                                 scheme__environment_entry entry);
+
 /** @return false if memory is exhausted. */
 bool scheme_environment_define(scheme_gc *gc, scheme_value env,
                                scheme_value symbol, scheme_value value);

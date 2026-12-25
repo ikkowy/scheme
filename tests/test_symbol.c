@@ -55,6 +55,38 @@ static void test_interning(void) {
   scheme_gc_free(gc);
 }
 
+static size_t hash_of(scheme_value sym) {
+  return ((const scheme__symbol *)scheme__object_of(sym))->hash;
+}
+
+static void test_hash_key(void) {
+  scheme_gc *plain = scheme_gc_new();
+  scheme_gc *keyed = scheme_gc_new();
+  const uint64_t key[2] = {0x0706050403020100u, 0x0f0e0d0c0b0a0908u};
+  scheme__symbol_table_set_key(scheme__gc_symbols(keyed), key);
+  /* SipHash-1-3 of the bytes 0 to 14 under the key of bytes 0 to 15. */
+  scheme_value sym = scheme_false();
+  const uint8_t bytes[15] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+  CHECK(scheme_intern_utf8(keyed, bytes, sizeof(bytes), &sym));
+  if (sizeof(size_t) == sizeof(uint64_t))
+    CHECK(hash_of(sym) == (size_t)0xd320d86d2a519956u);
+
+  CHECK(hash_of(intern(plain, "lambda")) != hash_of(intern(keyed, "lambda")));
+  CHECK(scheme_is_eq(intern(keyed, "lambda"), intern(keyed, "lambda")));
+  char name[16];
+  for (int k = 0; k < 1000; k++) {
+    snprintf(name, sizeof(name), "name%d", k);
+    intern(keyed, name);
+  }
+  for (int k = 0; k < 1000; k++) {
+    snprintf(name, sizeof(name), "name%d", k);
+    scheme_value again = intern(keyed, name);
+    check_name(again, name);
+  }
+  scheme_gc_free(keyed);
+  scheme_gc_free(plain);
+}
+
 static void test_conversion(void) {
   scheme_gc *gc = scheme_gc_new();
   scheme_value s = scheme_false();
@@ -195,7 +227,7 @@ static void test_removal_keeps_entries_findable(void) {
     pool[i] = calloc(1, sizeof(scheme__symbol));
 
   for (int trial = 0; trial < TRIALS; trial++) {
-    scheme__symbol_table table = {slots, CAP, 0};
+    scheme__symbol_table table = {slots, CAP, 0, {0, 0}};
     for (size_t i = 0; i < CAP; i++)
       slots[i] = NULL;
     size_t n = next_random(&state) % CAP; /* leaves a free slot */
@@ -219,6 +251,7 @@ static void test_removal_keeps_entries_findable(void) {
 
 int main(void) {
   test_interning();
+  test_hash_key();
   test_conversion();
   test_unreferenced_symbols_are_removed();
   test_many_symbols();

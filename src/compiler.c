@@ -212,6 +212,7 @@ typedef struct {
 typedef enum { CONTEXT_VALUE, CONTEXT_EFFECT, CONTEXT_TAIL } context;
 
 typedef struct {
+  scheme_gc *gc;
   lambda *lambda;
   uint32_t *code;
   size_t length;
@@ -250,6 +251,18 @@ typedef struct {
   context context;
 } gen_task;
 
+/*
+ * A change to a global environment, to undo if the compilation fails:
+ * of the entry of symbol in env, or else of the value of cell.
+ */
+typedef struct {
+  scheme_value env;
+  scheme_value symbol;
+  scheme__environment_entry entry;
+  scheme_value cell;
+  scheme_value value;
+} change;
+
 /* A file read during the compilation, with where its data came from. */
 typedef struct source_file {
   scheme_source_map *map;
@@ -279,6 +292,11 @@ typedef struct {
   builder **builders; /* live builders, innermost last */
   size_t builder_count;
   size_t builder_cap;
+
+  /* The compiler puts off collections, so these values need no root. */
+  change *changes;
+  size_t change_count;
+  size_t change_cap;
 } compiler;
 
 static const scheme_lexer_position NO_POSITION = {0, 0};
@@ -287,12 +305,16 @@ static scheme_status status_of(bool ok) {
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
-/* Doubles the capacity of an array of items of the given size. */
-static bool grow(void **items, size_t *cap, size_t size, size_t initial) {
+/*
+ * Doubles the capacity of an array of items of the given size, a buffer
+ * from scheme__gc_temp_malloc().
+ */
+static bool grow(scheme_gc *gc, void **items, size_t *cap, size_t size,
+                 size_t initial) {
   size_t n = *cap != 0 ? *cap * 2 : initial;
   if (n > SIZE_MAX / size)
     return false;
-  void *p = realloc(*items, n * size);
+  void *p = scheme__gc_temp_realloc(gc, *items, n * size);
   if (p == NULL)
     return false;
   *items = p;
@@ -551,12 +573,71 @@ static binding *add_macro_binding(compiler *c, lambda *l, scheme_value name,
   return b;
 }
 
+static bool note(compiler *c, change ch) {
+  if (c->change_count == c->change_cap &&
+      !grow(c->gc, (void **)&c->changes, &c->change_cap, sizeof(*c->changes),
+            16))
+    return false;
+  c->changes[c->change_count++] = ch;
+  return true;
+}
+
+static bool note_entry(compiler *c, scheme_value env, scheme_value symbol) {
+  return note(c, (change){env, symbol, scheme__environment_save(env, symbol),
+                          scheme_false(), scheme_false()});
+}
+
+/* scheme__environment_cell(), noted if it makes a cell. */
+static bool global_cell(compiler *c, scheme_value env, scheme_value symbol,
+                        scheme_value *out) {
+  return scheme__environment_find(env, symbol, out) ||
+         (note_entry(c, env, symbol) &&
+          scheme__environment_cell(c->gc, env, symbol, out));
+}
+
+/* scheme__environment_own_cell(), noted. */
+static bool own_global_cell(compiler *c, scheme_value env, scheme_value symbol,
+                            scheme_value *out) {
+  if (!scheme__environment_is_imported(env, symbol))
+    return global_cell(c, env, symbol, out);
+  return note_entry(c, env, symbol) &&
+         scheme__environment_own_cell(c->gc, env, symbol, out);
+}
+
+/* scheme__environment_link(), noted. */
+static bool link_global(compiler *c, scheme_value env, scheme_value symbol,
+                        scheme_value cell) {
+  return note_entry(c, env, symbol) &&
+         scheme__environment_link(c->gc, env, symbol, cell);
+}
+
+/* scheme__environment_set_cell(), noted. */
+static bool set_global(compiler *c, scheme_value cell, scheme_value value) {
+  scheme__environment_entry none = {scheme_false(), scheme_false()};
+  if (!note(c, (change){scheme_false(), scheme_false(), none, cell,
+                        scheme__cell_of(cell)->value}))
+    return false;
+  scheme__environment_set_cell(c->gc, cell, value);
+  return true;
+}
+
+/* Undoes the changes to global environments, the last first. */
+static void undo_changes(compiler *c) {
+  while (c->change_count > 0) {
+    const change *ch = &c->changes[--c->change_count];
+    if (scheme_is_false(ch->env))
+      scheme__environment_set_cell(c->gc, ch->cell, ch->value);
+    else
+      scheme__environment_restore(c->gc, ch->env, ch->symbol, ch->entry);
+  }
+}
+
 static scheme_status push_parse(compiler *c, parse_kind kind, scheme_value form,
                                 scheme_lexer_position position, lambda *scope,
                                 node **dest, scheme_value name) {
   if (c->parse_count == c->parse_cap &&
-      !grow((void **)&c->parse_tasks, &c->parse_cap, sizeof(*c->parse_tasks),
-            64))
+      !grow(c->gc, (void **)&c->parse_tasks, &c->parse_cap,
+            sizeof(*c->parse_tasks), 64))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   c->parse_tasks[c->parse_count++] =
       (parse_task){kind, form, position, scope, dest, name};
@@ -564,6 +645,7 @@ static scheme_status push_parse(compiler *c, parse_kind kind, scheme_value form,
 }
 
 typedef struct {
+  scheme_gc *gc;
   scheme_value *items;
   size_t depth;
   size_t cap;
@@ -577,15 +659,15 @@ static bool visit_constant(value_stack *st, scheme_value v) {
   if (!scheme_is_pair(v) && !scheme_is_vector(v))
     return true;
   if (st->depth == st->cap &&
-      !grow((void **)&st->items, &st->cap, sizeof(*st->items), 64))
+      !grow(st->gc, (void **)&st->items, &st->cap, sizeof(*st->items), 64))
     return false;
   st->items[st->depth++] = v;
   return true;
 }
 
 /* Makes a literal constant immutable, together with everything in it. */
-static scheme_status make_immutable(scheme_value datum) {
-  value_stack st = {NULL, 0, 0};
+static scheme_status make_immutable(scheme_gc *gc, scheme_value datum) {
+  value_stack st = {gc, NULL, 0, 0};
   bool ok = visit_constant(&st, datum);
   while (ok && st.depth > 0) {
     scheme_value v = st.items[--st.depth];
@@ -597,7 +679,7 @@ static scheme_status make_immutable(scheme_value datum) {
         ok = visit_constant(&st, scheme_vector_ref(v, k));
     }
   }
-  free(st.items);
+  scheme__gc_temp_free(st.items);
   return status_of(ok);
 }
 
@@ -699,8 +781,7 @@ static scheme_status parse_global_definition(compiler *c, const parse_task *t) {
   if (keyword_index(c, symbol) >= 0)
     return syntax_error(c, "cannot define a keyword", t->form, t->position);
   node *n = new_node(c, NODE_DEFINE_GLOBAL, t->position, 1);
-  if (n == NULL ||
-      !scheme__environment_own_cell(c->gc, t->scope->env, symbol, &n->value))
+  if (n == NULL || !own_global_cell(c, t->scope->env, symbol, &n->value))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   *t->dest = n;
   if (procedure)
@@ -755,7 +836,7 @@ static scheme_status parse_variable(compiler *c, const parse_task *t) {
     return SCHEME_OK;
   }
   node *n = new_node(c, NODE_GLOBAL, t->position, 0);
-  if (n == NULL || !scheme__environment_cell(c->gc, d.env, d.symbol, &n->value))
+  if (n == NULL || !global_cell(c, d.env, d.symbol, &n->value))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   *t->dest = n;
   return SCHEME_OK;
@@ -785,8 +866,7 @@ static scheme_status parse_assignment(compiler *c, const parse_task *t) {
       return syntax_error(c, "cannot assign an imported variable", t->form,
                           t->position);
     n = new_node(c, NODE_SET_GLOBAL, t->position, 1);
-    if (n == NULL ||
-        !scheme__environment_cell(c->gc, d.env, d.symbol, &n->value))
+    if (n == NULL || !global_cell(c, d.env, d.symbol, &n->value))
       return SCHEME_ERROR_OUT_OF_MEMORY;
   }
   *t->dest = n;
@@ -856,13 +936,18 @@ static scheme_status unspecified_form(compiler *c, scheme_value *out) {
                         : LIST(c, out, if_id, scheme_false(), scheme_false());
 }
 
-/* The elements of a proper list in a malloc'd array. */
-static scheme_status list_items(scheme_value list, scheme_value **out,
-                                size_t *count) {
+/*
+ * The elements of a proper list in an array from scheme__gc_temp_malloc().
+ */
+static scheme_status list_items(compiler *c, scheme_value list,
+                                scheme_value **out, size_t *count) {
   size_t n;
   if (!scheme__list_length(list, &n))
     return SCHEME_ERROR_SYNTAX;
-  scheme_value *items = malloc((n > 0 ? n : 1) * sizeof(*items));
+  if (n > SIZE_MAX / sizeof(scheme_value))
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme_value *items =
+      scheme__gc_temp_malloc(c->gc, (n > 0 ? n : 1) * sizeof(*items));
   if (items == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; k < n; k++, list = scheme_cdr(list))
@@ -878,7 +963,7 @@ static scheme_status split_bindings(compiler *c, const parse_task *t,
                                     scheme_value *vars, scheme_value *inits) {
   scheme_value *items;
   size_t n;
-  scheme_status s = list_items(bindings, &items, &n);
+  scheme_status s = list_items(c, bindings, &items, &n);
   if (s == SCHEME_ERROR_SYNTAX)
     return syntax_error(c, message, t->form, t->position);
   if (s != SCHEME_OK)
@@ -896,7 +981,7 @@ static scheme_status split_bindings(compiler *c, const parse_task *t,
     if (s == SCHEME_OK)
       s = kcons(c, second(b), *inits, inits);
   }
-  free(items);
+  scheme__gc_temp_free(items);
   return s;
 }
 
@@ -934,7 +1019,7 @@ static scheme_status rewrite_let(compiler *c, const parse_task *t,
   if (s == SCHEME_OK)
     s = core(c, KEY_LET, &let_id);
   if (s == SCHEME_OK)
-    s = list_items(inits, &items, &n);
+    s = list_items(c, inits, &items, &n);
   for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
     scheme_value temp, pair;
     s = core_named(c, "temp", &temp);
@@ -945,7 +1030,7 @@ static scheme_status rewrite_let(compiler *c, const parse_task *t,
     if (s == SCHEME_OK)
       s = kcons(c, pair, bindings, &bindings);
   }
-  free(items);
+  scheme__gc_temp_free(items);
   if (s == SCHEME_OK)
     s = kcons(c, name, temps, &call);
   if (s == SCHEME_OK)
@@ -1002,12 +1087,12 @@ static scheme_status rewrite_letrec(compiler *c, const parse_task *t,
   scheme_value *defs = NULL;
   size_t n = 0;
   if (s == SCHEME_OK)
-    s = list_items(vars, &defs, &n);
+    s = list_items(c, vars, &defs, &n);
   for (size_t k = 0; s == SCHEME_OK && k < n; k++, inits = scheme_cdr(inits))
     s = LIST(c, &defs[k], define_id, defs[k], scheme_car(inits));
   if (s == SCHEME_OK)
     s = klist_tail(c, &body, n, defs, body);
-  free(defs);
+  scheme__gc_temp_free(defs);
   if (s == SCHEME_OK)
     s = LIST_TAIL(c, &body, body, lambda_id, scheme_empty_list());
   return s != SCHEME_OK ? s : LIST(c, out, body);
@@ -1038,10 +1123,10 @@ static scheme_status rewrite_cond(compiler *c, const parse_task *t,
                                   scheme_value *out) {
   scheme_value *clauses, result, if_id, begin_id, or_id;
   size_t n;
-  scheme_status s = list_items(scheme_cdr(t->form), &clauses, &n);
+  scheme_status s = list_items(c, scheme_cdr(t->form), &clauses, &n);
   if (s == SCHEME_ERROR_SYNTAX || (s == SCHEME_OK && n == 0)) {
     if (s == SCHEME_OK)
-      free(clauses);
+      scheme__gc_temp_free(clauses);
     return syntax_error(c, "bad cond", t->form, t->position);
   }
   if (s != SCHEME_OK)
@@ -1079,7 +1164,7 @@ static scheme_status rewrite_cond(compiler *c, const parse_task *t,
         s = LIST(c, &result, if_id, test, body, result);
     }
   }
-  free(clauses);
+  scheme__gc_temp_free(clauses);
   if (s == SCHEME_OK)
     *out = result;
   return s;
@@ -1092,7 +1177,8 @@ static scheme_status rewrite_case(compiler *c, const parse_task *t,
     return syntax_error(c, "bad case", t->form, t->position);
   scheme_value *clauses, result, key, if_id, begin_id, quote_id, memv_id;
   size_t n;
-  scheme_status s = list_items(scheme_cdr(scheme_cdr(t->form)), &clauses, &n);
+  scheme_status s =
+      list_items(c, scheme_cdr(scheme_cdr(t->form)), &clauses, &n);
   if (s != SCHEME_OK)
     return s;
   s = unspecified_form(c, &result);
@@ -1133,7 +1219,7 @@ static scheme_status rewrite_case(compiler *c, const parse_task *t,
     if (s == SCHEME_OK)
       s = LIST(c, &result, if_id, test, action, result);
   }
-  free(clauses);
+  scheme__gc_temp_free(clauses);
   /* (let ((key value)) clauses ...) */
   scheme_value let_id, binding;
   if (s == SCHEME_OK)
@@ -1216,7 +1302,7 @@ static scheme_status rewrite_do(compiler *c, const parse_task *t,
     return syntax_error(c, "bad do", t->form, t->position);
   scheme_value *specs;
   size_t n;
-  scheme_status s = list_items(second(t->form), &specs, &n);
+  scheme_status s = list_items(c, second(t->form), &specs, &n);
   if (s != SCHEME_OK)
     return s;
   scheme_value loop, bindings = scheme_empty_list();
@@ -1236,7 +1322,7 @@ static scheme_status rewrite_do(compiler *c, const parse_task *t,
     if (s == SCHEME_OK)
       s = kcons(c, step, steps, &steps);
   }
-  free(specs);
+  scheme__gc_temp_free(specs);
   scheme_value exit = second(scheme_cdr(t->form));
   scheme_value commands = scheme_cdr(scheme_cdr(scheme_cdr(t->form)));
   scheme_value if_id, begin_id, let_id, none, done, again, *cmds = NULL;
@@ -1255,10 +1341,10 @@ static scheme_status rewrite_do(compiler *c, const parse_task *t,
   if (s == SCHEME_OK)
     s = LIST(c, &again, again);
   if (s == SCHEME_OK)
-    s = list_items(commands, &cmds, &n);
+    s = list_items(c, commands, &cmds, &n);
   if (s == SCHEME_OK)
     s = klist_tail(c, &again, n, cmds, again);
-  free(cmds);
+  scheme__gc_temp_free(cmds);
   if (s == SCHEME_OK)
     s = kcons(c, begin_id, again, &again);
   if (s == SCHEME_OK)
@@ -1286,7 +1372,7 @@ typedef struct {
 
 static bool push_qq(quasi *q, qq_kind kind, scheme_value x, size_t depth) {
   if (q->count == q->cap &&
-      !grow((void **)&q->tasks, &q->cap, sizeof(*q->tasks), 32))
+      !grow(q->c->gc, (void **)&q->tasks, &q->cap, sizeof(*q->tasks), 32))
     return false;
   q->tasks[q->count++] = (qq_task){kind, x, depth};
   return true;
@@ -1446,7 +1532,7 @@ static scheme_status rewrite_quasiquote(compiler *c, const parse_task *t,
   }
   if (s == SCHEME_OK)
     s = keep(c, *out = q.values.root.values[0]);
-  free(q.tasks);
+  scheme__gc_temp_free(q.tasks);
   scheme__rooted_release(c->gc, &q.values);
   return s;
 }
@@ -1512,37 +1598,33 @@ static char *relative_path(const char *origin, const char *name) {
   return path;
 }
 
-/* A string as a malloc'd C string; *out is NULL if it holds a NUL. */
-static scheme_status c_string(scheme_value string, char **out) {
+/*
+ * A string as a C string from scheme__gc_temp_malloc(); *out is NULL if it
+ * holds a NUL.
+ */
+static scheme_status c_string(compiler *c, scheme_value string, char **out) {
   size_t len = scheme_string_utf8_length(string);
-  char *s = malloc(len + 1);
+  char *s = scheme__gc_temp_malloc(c->gc, len + 1);
   if (s == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_string_to_utf8(string, (uint8_t *)s);
   s[len] = '\0';
   if (strlen(s) != len) {
-    free(s);
+    scheme__gc_temp_free(s);
     s = NULL;
   }
   *out = s;
   return SCHEME_OK;
 }
 
-/* The bytes of a file, malloc'd. */
-static bool slurp(FILE *f, uint8_t **out, size_t *len) {
-  size_t n = 0, cap = 4096;
-  uint8_t *text = malloc(cap);
-  if (text == NULL)
-    return false;
+/* The bytes of a file, from scheme__gc_temp_malloc(). */
+static bool slurp(scheme_gc *gc, FILE *f, uint8_t **out, size_t *len) {
+  size_t n = 0, cap = 0;
+  uint8_t *text = NULL;
   for (;;) {
-    if (n == cap) {
-      uint8_t *bigger = realloc(text, cap * 2);
-      if (bigger == NULL) {
-        free(text);
-        return false;
-      }
-      text = bigger;
-      cap *= 2;
+    if (n == cap && !grow(gc, (void **)&text, &cap, 1, 4096)) {
+      scheme__gc_temp_free(text);
+      return false;
     }
     size_t got = fread(text + n, 1, cap - n, f);
     n += got;
@@ -1570,19 +1652,19 @@ static scheme_status read_file(compiler *c, const char *path, bool fold_case,
                              path);
   uint8_t *text;
   size_t len;
-  bool ok = slurp(f, &text, &len);
+  bool ok = slurp(c->gc, f, &text, &len);
   bool failed = ok && ferror(f);
   fclose(f);
   if (!ok)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   if (failed) {
-    free(text);
+    scheme__gc_temp_free(text);
     return syntax_error_text(c, form, position, "cannot read file \"%s\"",
                              path);
   }
   scheme_value port;
   scheme_status s = scheme_open_input_utf8(c->gc, text, len, &port);
-  free(text);
+  scheme__gc_temp_free(text);
   if (s == SCHEME_OK && fold_case)
     s = scheme__port_fold_case(port);
   if (s != SCHEME_OK)
@@ -1617,14 +1699,17 @@ static scheme_status read_file(compiler *c, const char *path, bool fold_case,
   }
   SCHEME_GC_UNPROTECT(c->gc, port);
   size_t n = c->keep.root.count - start;
-  scheme_value *items = malloc((n > 0 ? n : 1) * sizeof(*items));
+  scheme_value *items =
+      s == SCHEME_OK
+          ? scheme__gc_temp_malloc(c->gc, (n > 0 ? n : 1) * sizeof(*items))
+          : NULL;
   if (s == SCHEME_OK && items == NULL)
     s = SCHEME_ERROR_OUT_OF_MEMORY;
   if (s == SCHEME_OK) {
     memcpy(items, &c->keep.root.values[start], n * sizeof(*items));
     s = klist_tail(c, out, n, items, scheme_empty_list());
   }
-  free(items);
+  scheme__gc_temp_free(items);
   return s;
 }
 
@@ -1636,10 +1721,10 @@ static scheme_status read_files(compiler *c, scheme_value form,
   const char *origin = origin_of(c, form);
   scheme_value *files;
   size_t n;
-  scheme_status s = list_items(names, &files, &n);
+  scheme_status s = list_items(c, names, &files, &n);
   if (s == SCHEME_ERROR_SYNTAX || (s == SCHEME_OK && n == 0)) {
     if (s == SCHEME_OK)
-      free(files);
+      scheme__gc_temp_free(files);
     return syntax_error(c, "bad include", form, position);
   }
   if (s != SCHEME_OK)
@@ -1649,7 +1734,7 @@ static scheme_status read_files(compiler *c, scheme_value form,
   for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
     char *name = NULL, *path = NULL;
     if (scheme_is_string(files[k]))
-      s = c_string(files[k], &name);
+      s = c_string(c, files[k], &name);
     if (s == SCHEME_OK && name == NULL)
       s = syntax_error(c, "bad file name", files[k], position);
     if (s == SCHEME_OK) {
@@ -1662,14 +1747,14 @@ static scheme_status read_files(compiler *c, scheme_value form,
     if (s == SCHEME_OK)
       s = read_file(c, path, fold_case, form, position, &data);
     if (s == SCHEME_OK)
-      s = list_items(data, &items, &m);
+      s = list_items(c, data, &items, &m);
     if (s == SCHEME_OK)
       s = klist_tail(c, &all, m, items, all);
-    free(items);
+    scheme__gc_temp_free(items);
     free(path);
-    free(name);
+    scheme__gc_temp_free(name);
   }
-  free(files);
+  scheme__gc_temp_free(files);
   if (s == SCHEME_OK)
     *out = all;
   return s;
@@ -1745,15 +1830,15 @@ static scheme_status register_library(compiler *c, scheme_value name,
   scheme_vector_set(c->gc, record, LIB_ENV, env);
   scheme_vector_set(c->gc, record, LIB_EXPORTS, scheme_empty_list());
   scheme_status s = keep(c, record);
-  if (s == SCHEME_OK && !scheme__environment_cell(
-                            c->gc, c->system, c->symbols[SYM_LIBRARIES], &cell))
+  if (s == SCHEME_OK &&
+      !global_cell(c, c->system, c->symbols[SYM_LIBRARIES], &cell))
     s = SCHEME_ERROR_OUT_OF_MEMORY;
   if (s == SCHEME_OK)
     s = kcons(c, record, registry(c), &list);
-  if (s == SCHEME_OK) {
-    scheme__environment_set_cell(c->gc, cell, list);
+  if (s == SCHEME_OK && !set_global(c, cell, list))
+    s = SCHEME_ERROR_OUT_OF_MEMORY;
+  if (s == SCHEME_OK)
     *out = record;
-  }
   return s;
 }
 
@@ -1868,7 +1953,8 @@ static scheme_status evaluate_requirement(compiler *c, scheme_value form,
       } else if (has_name(scheme_car(next), "and") ||
                  has_name(scheme_car(next), "or") ||
                  (has_name(scheme_car(next), "not") && n == 2)) {
-        if (depth == cap && !grow((void **)&frames, &cap, sizeof(*frames), 8)) {
+        if (depth == cap &&
+            !grow(c->gc, (void **)&frames, &cap, sizeof(*frames), 8)) {
           s = SCHEME_ERROR_OUT_OF_MEMORY;
         } else {
           bool is_or = has_name(scheme_car(next), "or");
@@ -1904,7 +1990,7 @@ static scheme_status evaluate_requirement(compiler *c, scheme_value form,
       have = true;
     }
   }
-  free(frames);
+  scheme__gc_temp_free(frames);
   return s;
 }
 
@@ -1988,13 +2074,13 @@ static scheme_status prefixed(compiler *c, scheme_value prefix,
   size_t lp, ln;
   const uint8_t *p = scheme_symbol_name_utf8(prefix, &lp);
   const uint8_t *n = scheme_symbol_name_utf8(name, &ln);
-  uint8_t *text = malloc(lp + ln + 1);
+  uint8_t *text = scheme__gc_temp_malloc(c->gc, lp + ln + 1);
   if (text == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   memcpy(text, p, lp);
   memcpy(text + lp, n, ln);
   bool ok = scheme_intern_utf8(c->gc, text, lp + ln, out);
-  free(text);
+  scheme__gc_temp_free(text);
   return ok ? keep(c, *out) : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
@@ -2016,9 +2102,11 @@ static scheme_status modify(compiler *c, scheme_value modifier, int kind,
     }
     return SCHEME_OK;
   }
-  bool *chosen = calloc(n > 0 ? n : 1, sizeof(*chosen));
+  bool *chosen = scheme__gc_temp_malloc(c->gc, n > 0 ? n : 1);
   if (chosen == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
+  for (size_t k = 0; k < n; k++)
+    chosen[k] = false;
   scheme_status s = SCHEME_OK;
   for (scheme_value l = args; s == SCHEME_OK && scheme_is_pair(l);
        l = scheme_cdr(l)) {
@@ -2054,7 +2142,7 @@ static scheme_status modify(compiler *c, scheme_value modifier, int kind,
     }
     *count = kept;
   }
-  free(chosen);
+  scheme__gc_temp_free(chosen);
   return s;
 }
 
@@ -2067,8 +2155,8 @@ static scheme_status apply_import(compiler *c, const parse_task *t,
   scheme_status s = SCHEME_OK;
   for (; modifier_of(c, set) >= 0; set = second(set)) {
     if (mods == mods_cap &&
-        !grow((void **)&modifiers, &mods_cap, sizeof(*modifiers), 4)) {
-      free(modifiers);
+        !grow(c->gc, (void **)&modifiers, &mods_cap, sizeof(*modifiers), 4)) {
+      scheme__gc_temp_free(modifiers);
       return SCHEME_ERROR_OUT_OF_MEMORY;
     }
     modifiers[mods++] = set;
@@ -2077,7 +2165,10 @@ static scheme_status apply_import(compiler *c, const parse_task *t,
   size_t n = 0;
   for (scheme_value l = exports; scheme_is_pair(l); l = scheme_cdr(l))
     n++;
-  import_binding *b = malloc((n > 0 ? n : 1) * sizeof(*b));
+  import_binding *b =
+      n <= SIZE_MAX / sizeof(*b)
+          ? scheme__gc_temp_malloc(c->gc, (n > 0 ? n : 1) * sizeof(*b))
+          : NULL;
   if (b == NULL)
     s = SCHEME_ERROR_OUT_OF_MEMORY;
   size_t k = 0;
@@ -2094,12 +2185,12 @@ static scheme_status apply_import(compiler *c, const parse_task *t,
     env = c->system;
   for (k = 0; s == SCHEME_OK && k < n; k++) {
     scheme_value cell;
-    if (!scheme__environment_cell(c->gc, env, b[k].internal, &cell) ||
-        !scheme__environment_link(c->gc, t->scope->env, b[k].name, cell))
+    if (!global_cell(c, env, b[k].internal, &cell) ||
+        !link_global(c, t->scope->env, b[k].name, cell))
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
-  free(b);
-  free(modifiers);
+  scheme__gc_temp_free(b);
+  scheme__gc_temp_free(modifiers);
   return s;
 }
 
@@ -2285,10 +2376,10 @@ static scheme_status parse_library(compiler *c, const parse_task *t) {
     more = scheme_false();
   if (s != SCHEME_OK || !scheme_is_false(more)) {
     if (s == SCHEME_OK)
-      s = list_items(more, &items, &n);
+      s = list_items(c, more, &items, &n);
     if (s == SCHEME_OK)
       s = klist_tail(c, &more, n, items, rest);
-    free(items);
+    scheme__gc_temp_free(items);
     return s != SCHEME_OK ? s
                           : push_parse(c, PARSE_LIBRARY, more, t->position,
                                        t->scope, t->dest, t->name);
@@ -2424,9 +2515,9 @@ static scheme_status parse_global_syntax(compiler *c, const parse_task *t) {
       make_macro(c, t->scope, NULL, name, spec, t->position, &macro);
   if (s != SCHEME_OK)
     return s;
-  if (!scheme__environment_own_cell(c->gc, t->scope->env, symbol, &cell))
+  if (!own_global_cell(c, t->scope->env, symbol, &cell) ||
+      !set_global(c, cell, macro))
     return SCHEME_ERROR_OUT_OF_MEMORY;
-  scheme__environment_set_cell(c->gc, cell, macro);
   node *n = new_node(c, NODE_CONST, t->position, 0);
   if (n == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
@@ -2505,7 +2596,7 @@ static scheme_status user_syntax_error(compiler *c, const parse_task *t) {
     return s;
   scheme_value message = second(t->form);
   size_t len = scheme_string_utf8_length(message);
-  uint8_t *text = malloc(len + 1);
+  uint8_t *text = scheme__gc_temp_malloc(c->gc, len + 1);
   if (text == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_string_to_utf8(message, text);
@@ -2515,7 +2606,7 @@ static scheme_status user_syntax_error(compiler *c, const parse_task *t) {
     n--;
   memcpy(c->error->text, text, n);
   c->error->text[n] = '\0';
-  free(text);
+  scheme__gc_temp_free(text);
   c->error->message = c->error->text;
   return s;
 }
@@ -2530,7 +2621,7 @@ static scheme_status parse_constant(compiler *c, const parse_task *t,
   if (s != SCHEME_OK)
     return s;
   *t->dest = n;
-  return make_immutable(n->value);
+  return make_immutable(c->gc, n->value);
 }
 
 static scheme_status parse_expression(compiler *c, const parse_task *task) {
@@ -2780,7 +2871,7 @@ static scheme_status flatten_body(compiler *c, const parse_task *t,
     }
     if (keyword == KEY_BEGIN) {
       if (depth == pending_cap &&
-          !grow((void **)&pending, &pending_cap, sizeof(*pending), 8)) {
+          !grow(c->gc, (void **)&pending, &pending_cap, sizeof(*pending), 8)) {
         s = SCHEME_ERROR_OUT_OF_MEMORY;
         break;
       }
@@ -2799,15 +2890,15 @@ static scheme_status flatten_body(compiler *c, const parse_task *t,
         continue;
       defined++;
     }
-    if (n == cap && !grow((void **)&out, &cap, sizeof(*out), 16)) {
+    if (n == cap && !grow(c->gc, (void **)&out, &cap, sizeof(*out), 16)) {
       s = SCHEME_ERROR_OUT_OF_MEMORY;
       break;
     }
     out[n++] = (body_form){form, position, b};
   }
-  free(pending);
+  scheme__gc_temp_free(pending);
   if (s != SCHEME_OK) {
-    free(out);
+    scheme__gc_temp_free(out);
     return s;
   }
   *forms = out;
@@ -2864,7 +2955,7 @@ static scheme_status parse_body(compiler *c, const parse_task *t) {
                      name);
     }
   }
-  free(forms);
+  scheme__gc_temp_free(forms);
   if (s == SCHEME_OK)
     *t->dest = seq;
   return s;
@@ -2932,6 +3023,7 @@ typedef struct {
   size_t cap;
   /* A lambda turned out not to be a loop, or a variable to name one. */
   bool demoted;
+  scheme_gc *gc;
   scheme__budget *budget; /* its tasks are work */
 } analysis;
 
@@ -2940,7 +3032,7 @@ static scheme_status push_analysis(analysis *a, node *n, lambda *scope,
   if (n == NULL)
     return SCHEME_OK;
   if (a->count == a->cap &&
-      !grow((void **)&a->tasks, &a->cap, sizeof(*a->tasks), 64))
+      !grow(a->gc, (void **)&a->tasks, &a->cap, sizeof(*a->tasks), 64))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   a->tasks[a->count++] = (analysis_task){n, scope, tail_upto};
   return SCHEME_OK;
@@ -2976,7 +3068,7 @@ static bool is_within(const lambda *scope, const lambda *l) {
  * Notes that a closure refers to b. The closures between it and the one
  * that runs the body of b's lambda keep b among their free variables.
  */
-static scheme_status refer(lambda *scope, binding *b) {
+static scheme_status refer(scheme_gc *gc, lambda *scope, binding *b) {
   lambda *home = b->owner->home;
   bool crosses =
       scheme__compiler_optimizes ? scope->home != home : scope != b->owner;
@@ -2989,7 +3081,7 @@ static scheme_status refer(lambda *scope, binding *b) {
         return SCHEME_OK;
     }
     if (l->free_count == l->free_cap &&
-        !grow((void **)&l->free, &l->free_cap, sizeof(*l->free), 4))
+        !grow(gc, (void **)&l->free, &l->free_cap, sizeof(*l->free), 4))
       return SCHEME_ERROR_OUT_OF_MEMORY;
     l->free[l->free_count++] = b;
   }
@@ -3048,7 +3140,7 @@ static scheme_status analyze_pass(analysis *a, lambda *top) {
                !b->assigned)
         n->self = true;
       else
-        s = refer(t.scope, b);
+        s = refer(a->gc, t.scope, b);
       continue;
     }
     case NODE_SET_LOCAL: {
@@ -3061,7 +3153,7 @@ static scheme_status analyze_pass(analysis *a, lambda *top) {
         if (b->referred)
           a->demoted = true;
       }
-      s = refer(t.scope, b);
+      s = refer(a->gc, t.scope, b);
       /* The body of a loop is analyzed where it is entered. */
       if (s == SCHEME_OK && (b->value == NULL || !may_loop(b->value)))
         s = push_analysis(a, n->items[0], t.scope, NULL);
@@ -3116,7 +3208,7 @@ static scheme_status analyze_pass(analysis *a, lambda *top) {
  * until none finds that a lambda it took for a loop is none.
  */
 static scheme_status analyze(compiler *c, lambda *top) {
-  analysis a = {NULL, 0, 0, true, scheme__gc_budget(c->gc)};
+  analysis a = {NULL, 0, 0, true, c->gc, scheme__gc_budget(c->gc)};
   scheme_status s = SCHEME_OK;
   while (s == SCHEME_OK && a.demoted) {
     a.demoted = false;
@@ -3137,7 +3229,7 @@ static scheme_status analyze(compiler *c, lambda *top) {
         demote(&a, l->self);
     }
   }
-  free(a.tasks);
+  scheme__gc_temp_free(a.tasks);
   return s;
 }
 
@@ -3145,16 +3237,19 @@ static scheme_status analyze(compiler *c, lambda *top) {
 
 static scheme_status new_builder(compiler *c, lambda *l, builder **out) {
   if (c->builder_count == c->builder_cap &&
-      !grow((void **)&c->builders, &c->builder_cap, sizeof(*c->builders), 16))
+      !grow(c->gc, (void **)&c->builders, &c->builder_cap, sizeof(*c->builders),
+            16))
     return SCHEME_ERROR_OUT_OF_MEMORY;
-  builder *b = calloc(1, sizeof(*b));
+  builder *b = scheme__gc_temp_malloc(c->gc, sizeof(*b));
   if (b == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
-  b->constant_index = idmap_new();
+  *b = (builder){0};
+  b->constant_index = idmap_new_counted(scheme__gc_counter(c->gc));
   if (b->constant_index == NULL) {
-    free(b);
+    scheme__gc_temp_free(b);
     return SCHEME_ERROR_OUT_OF_MEMORY;
   }
+  b->gc = c->gc;
   b->lambda = l;
   b->root = (scheme__gc_root){NULL, 0, NULL};
   scheme__gc_push_root(c->gc, &b->root);
@@ -3168,17 +3263,17 @@ static void drop_builder(compiler *c) {
   builder *b = c->builders[--c->builder_count];
   scheme__gc_pop_root(c->gc, &b->root);
   idmap_free(b->constant_index);
-  free(b->code);
-  free(b->constants);
-  free(b->lines);
-  free(b);
+  scheme__gc_temp_free(b->code);
+  scheme__gc_temp_free(b->constants);
+  scheme__gc_temp_free(b->lines);
+  scheme__gc_temp_free(b);
 }
 
 static scheme_status emit_word(builder *b, uint32_t word) {
   if (b->length >= SCHEME__OPERAND_MAX)
     return SCHEME_ERROR_RESTRICTION;
   if (b->length == b->code_cap &&
-      !grow((void **)&b->code, &b->code_cap, sizeof(*b->code), 64))
+      !grow(b->gc, (void **)&b->code, &b->code_cap, sizeof(*b->code), 64))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   b->code[b->length++] = word;
   return SCHEME_OK;
@@ -3210,7 +3305,7 @@ static scheme_status mark_position(builder *b, scheme_lexer_position p) {
   if (p.line == 0)
     return SCHEME_OK;
   if (b->line_count == b->line_cap &&
-      !grow((void **)&b->lines, &b->line_cap, sizeof(*b->lines), 16))
+      !grow(b->gc, (void **)&b->lines, &b->line_cap, sizeof(*b->lines), 16))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   b->lines[b->line_count++] = (scheme__line){
       (uint32_t)b->length, p.line < UINT32_MAX ? (uint32_t)p.line : UINT32_MAX,
@@ -3228,8 +3323,8 @@ static scheme_status add_constant(builder *b, scheme_value v, size_t *index) {
   if (n >= SCHEME__OPERAND_MAX)
     return SCHEME_ERROR_RESTRICTION;
   if (n == b->constant_cap) {
-    if (!grow((void **)&b->constants, &b->constant_cap, sizeof(*b->constants),
-              16))
+    if (!grow(b->gc, (void **)&b->constants, &b->constant_cap,
+              sizeof(*b->constants), 16))
       return SCHEME_ERROR_OUT_OF_MEMORY;
     b->root.values = b->constants;
   }
@@ -3329,7 +3424,8 @@ static bool has_constant_operand(const node *n) {
 static scheme_status push_gen(compiler *c, gen_kind kind, node *n, builder *b,
                               context ctx) {
   if (c->gen_count == c->gen_cap &&
-      !grow((void **)&c->gen_tasks, &c->gen_cap, sizeof(*c->gen_tasks), 64))
+      !grow(c->gc, (void **)&c->gen_tasks, &c->gen_cap, sizeof(*c->gen_tasks),
+            64))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   c->gen_tasks[c->gen_count++] = (gen_task){kind, n, b, ctx};
   return SCHEME_OK;
@@ -3750,12 +3846,6 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
   if (s == SCHEME_OK)
     s = kcons(&c, scheme_false(), scheme_false(), &c.token);
 
-  /* A failed compilation leaves the libraries as they were. */
-  scheme_value libraries = scheme__unassigned(), registry_cell;
-  if (scheme__environment_find(c.system, c.symbols[SYM_LIBRARIES],
-                               &registry_cell))
-    libraries = scheme__cell_of(registry_cell)->value;
-
   lambda *top = NULL;
   if (s == SCHEME_OK) {
     top = new_lambda(&c, NULL, scheme_false());
@@ -3772,9 +3862,9 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
     s = analyze(&c, top);
   if (s == SCHEME_OK)
     s = generate(&c, top, out);
-  if (s != SCHEME_OK && scheme__environment_find(
-                            c.system, c.symbols[SYM_LIBRARIES], &registry_cell))
-    scheme__environment_set_cell(c.gc, registry_cell, libraries);
+  /* A failed compilation leaves the environments as they were. */
+  if (s != SCHEME_OK)
+    undo_changes(&c);
 
   while (c.builder_count > 0)
     drop_builder(&c);
@@ -3784,7 +3874,7 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
   SCHEME_GC_UNPROTECT(gc, form);
 
   for (lambda *l = c.lambdas; l != NULL; l = l->next_allocated)
-    free(l->free);
+    scheme__gc_temp_free(l->free);
   while (c.arena != NULL) {
     arena_chunk *next = c.arena->next;
     scheme__gc_release(gc, c.arena, sizeof(*c.arena) + c.arena->cap);
@@ -3796,9 +3886,10 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
     free(c.files);
     c.files = next;
   }
-  free(c.parse_tasks);
-  free(c.gen_tasks);
-  free(c.builders);
+  scheme__gc_temp_free(c.parse_tasks);
+  scheme__gc_temp_free(c.gen_tasks);
+  scheme__gc_temp_free(c.builders);
+  scheme__gc_temp_free(c.changes);
   scheme__gc_allow(gc);
   return s;
 }

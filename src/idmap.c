@@ -115,6 +115,28 @@ bool idmap_put(idmap *map, uintptr_t key, uintptr_t value) {
   return true;
 }
 
+void idmap_remove(idmap *map, uintptr_t key) {
+  assert(key != 0);
+  entry *e = find(map, key);
+  if (e->key == 0)
+    return;
+  /* Moves later entries of the probe sequence back over the gap. */
+  size_t mask = map->cap - 1;
+  size_t gap = (size_t)(e - map->slots);
+  for (size_t j = (gap + 1) & mask; map->slots[j].key != 0;
+       j = (j + 1) & mask) {
+    size_t home = hash(map->slots[j].key) & mask;
+    /* It stays unless its home lies cyclically in (gap, j]. */
+    bool stays = gap <= j ? gap < home && home <= j : gap < home || home <= j;
+    if (!stays) {
+      map->slots[gap] = map->slots[j];
+      gap = j;
+    }
+  }
+  map->slots[gap] = (entry){0, 0};
+  map->count--;
+}
+
 size_t idmap_count(const idmap *map) { return map->count; }
 
 bool idmap_next(const idmap *map, size_t *index, uintptr_t *key,

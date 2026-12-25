@@ -406,6 +406,64 @@ static void test_regressions(void) {
   scheme_instance_free(a);
 }
 
+static void test_failed_compilation(void) {
+  scheme_instance *a = scheme_instance_new(NULL);
+  /* A form that fails to compile changes no definition. */
+  CHECK_EVAL_HAS(a,
+                 "(begin (define-syntax car (syntax-rules () ((_ x) 'macro))) "
+                 "(if))",
+                 SCHEME_RESULT_ERROR, "syntax error");
+  CHECK_EVAL(a, "(car '(1 2))", SCHEME_RESULT_OK, "1\n");
+  CHECK_EVAL(a, "(define-syntax m (syntax-rules () ((_) 1)))", SCHEME_RESULT_OK,
+             "");
+  CHECK_EVAL_HAS(a, "(begin (define-syntax m (syntax-rules () ((_) 2))) (if))",
+                 SCHEME_RESULT_ERROR, "syntax error");
+  CHECK_EVAL(a, "(m)", SCHEME_RESULT_OK, "1\n");
+  /* Nor a variable, which gets its cell when the definition compiles. */
+  CHECK_EVAL_HAS(a, "(begin (define list 7) (if))", SCHEME_RESULT_ERROR,
+                 "syntax error");
+  CHECK_EVAL(a, "(list 1 2)", SCHEME_RESULT_OK, "(1 2)\n");
+  CHECK_EVAL_HAS(a, "(define (f) (g)) (begin (define (g) 1) (if))",
+                 SCHEME_RESULT_ERROR, "syntax error");
+  CHECK_EVAL_HAS(a, "(f)", SCHEME_RESULT_ERROR, "unbound variable");
+  CHECK_EVAL(a, "(define (g) 2) (f)", SCHEME_RESULT_OK, "2\n");
+  /* The same through eval. */
+  CHECK_EVAL(a,
+             "(guard (e (#t 'failed)) (eval '(begin (define-syntax cdr "
+             "(syntax-rules () ((_ x) 'macro))) (if)) "
+             "(interaction-environment)))",
+             SCHEME_RESULT_OK, "failed\n");
+  CHECK_EVAL(a, "(cdr '(1 2))", SCHEME_RESULT_OK, "(2)\n");
+  scheme_instance_free(a);
+}
+
+static void test_small_heap(void) {
+  /* Garbage born old, such as the input port of each evaluation and its
+     code, goes in time under a small limit. */
+  scheme_config config = {.memory_limit = 2 << 20};
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK(a != NULL);
+  const char *program = "(define (f x) (lambda () x)) ((f 1))";
+  for (int k = 0; k < 2000; k++) {
+    char *text;
+    scheme_result r = scheme_instance_eval(a, program, strlen(program), &text);
+    free(text);
+    if (r != SCHEME_RESULT_OK) {
+      CHECK_EQ_INT(r, SCHEME_RESULT_OK);
+      fprintf(stderr, "  in round %d\n", k);
+      break;
+    }
+  }
+  scheme_instance_free(a);
+
+  /* A host's own key of the hash of names. */
+  scheme_config keyed = {.hash_key = {1, 2}};
+  a = scheme_instance_new(&keyed);
+  CHECK_EVAL(a, "(eq? 'name (string->symbol \"name\"))", SCHEME_RESULT_OK,
+             "#t\n");
+  scheme_instance_free(a);
+}
+
 static bool host_add(scheme_call *call, void *data) {
   int64_t sum = *(int64_t *)data;
   for (size_t k = 0; k < scheme_call_arg_count(call); k++) {
@@ -536,6 +594,8 @@ int main(void) {
   test_limits();
   test_circular();
   test_regressions();
+  test_failed_compilation();
+  test_small_heap();
   test_host_procedures();
   test_threads();
   return CHECK_DONE();

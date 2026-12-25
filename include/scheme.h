@@ -76,6 +76,14 @@ typedef struct {
    * evaluation with SCHEME_RESULT_OUTPUT_LIMIT.
    */
   size_t output_limit;
+  /**
+   * The key of the hash of symbol names. A program that could tell it
+   * might make many names of the same hash, which slow down every lookup.
+   * Zeros let the instance derive a key from the clock and memory
+   * addresses, which programs cannot read; a host with a source of random
+   * bits may pass some instead.
+   */
+  uint64_t hash_key[2];
   /** The SCHEME_ALLOW_ flags granted. */
   unsigned capabilities;
   /**

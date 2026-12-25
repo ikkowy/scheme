@@ -91,6 +91,33 @@ static bool source_read(void *state, uint8_t *buf, size_t cap, size_t *count) {
 static const scheme_port_ops SINK_OPS = {NULL, sink_write, NULL, NULL};
 static const scheme_port_ops SOURCE_OPS = {source_read, NULL, NULL, NULL};
 
+static uint64_t mix(uint64_t x) {
+  x = (x ^ x >> 30) * 0xbf58476d1ce4e5b9u;
+  x = (x ^ x >> 27) * 0x94d049bb133111ebu;
+  return x ^ x >> 31;
+}
+
+/* The key of the hash of names, unforeseeable unless the host gives one. */
+static void choose_hash_key(const scheme_instance *instance, uint64_t key[2]) {
+  key[0] = instance->config.hash_key[0];
+  key[1] = instance->config.hash_key[1];
+  if (key[0] != 0 || key[1] != 0)
+    return;
+  struct timespec now = {0, 0};
+  timespec_get(&now, TIME_UTC);
+  uint64_t sources[] = {(uint64_t)now.tv_sec,
+                        (uint64_t)now.tv_nsec,
+                        (uint64_t)clock(),
+                        (uint64_t)(uintptr_t)instance,
+                        (uint64_t)(uintptr_t)instance->gc,
+                        (uint64_t)(uintptr_t)&now};
+  uint64_t x = 0;
+  for (size_t k = 0; k < sizeof(sources) / sizeof(*sources); k++)
+    x = mix(x + sources[k] + 0x9e3779b97f4a7c15u);
+  key[0] = mix(x + 1);
+  key[1] = mix(x + 2);
+}
+
 scheme_instance *scheme_instance_new(const scheme_config *config) {
   scheme_instance *instance = calloc(1, sizeof(*instance));
   if (instance == NULL)
@@ -106,6 +133,9 @@ scheme_instance *scheme_instance_new(const scheme_config *config) {
     scheme_instance_free(instance);
     return NULL;
   }
+  uint64_t key[2];
+  choose_hash_key(instance, key);
+  scheme__symbol_table_set_key(scheme__gc_symbols(gc), key);
   scheme__gc_set_capabilities(gc, instance->config.capabilities &
                                       SCHEME__CAPABILITY_ALL);
   if (instance->config.memory_limit != 0)
@@ -224,7 +254,7 @@ enum { V_INPUT, V_RESULT, V_FORM, V_REPORT, V_COUNT };
 /*
  * Reads and evaluates the forms of the port in vals[V_INPUT], leaving in
  * vals[V_RESULT] the last result and in vals[V_FORM] the faulty form of a
- * syntax error.
+ * syntax error. vals[V_FORM] also holds each form while it is compiled.
  */
 static scheme_status eval_all(scheme_instance *instance, scheme_value *vals,
                               scheme_read_error *read_error,
@@ -235,14 +265,16 @@ static scheme_status eval_all(scheme_instance *instance, scheme_value *vals,
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_status s;
   for (;;) {
-    scheme_value form;
-    s = scheme_read(gc, vals[V_INPUT], map, &form, read_error);
-    if (s != SCHEME_OK || scheme_is_eof(form))
+    /* The reader and the compiler cannot collect, so make room first. */
+    scheme__gc_collect_if_due(gc);
+    s = scheme_read(gc, vals[V_INPUT], map, &vals[V_FORM], read_error);
+    if (s != SCHEME_OK || scheme_is_eof(vals[V_FORM]))
       break;
+    scheme__gc_collect_if_due(gc);
     scheme_value result;
-    s = scheme_vm_eval(instance->vm, form, map, &result, syntax_error);
-    if (s == SCHEME_ERROR_SYNTAX)
-      vals[V_FORM] = syntax_error->form;
+    s = scheme_vm_eval(instance->vm, vals[V_FORM], map, &result, syntax_error);
+    vals[V_FORM] =
+        s == SCHEME_ERROR_SYNTAX ? syntax_error->form : scheme_false();
     if (s != SCHEME_OK)
       break;
     vals[V_RESULT] = result;

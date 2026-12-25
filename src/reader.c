@@ -41,7 +41,7 @@ scheme_source_map *scheme_source_map_new(scheme_gc *gc) {
   scheme_source_map *map = malloc(sizeof(*map));
   if (map == NULL)
     return NULL;
-  map->positions = idmap_new();
+  map->positions = idmap_new_counted(scheme__gc_counter(gc));
   if (map->positions == NULL) {
     free(map);
     return NULL;
@@ -197,19 +197,22 @@ static scheme_status record(reader *r, uintptr_t key,
 
 /*
  * Doubles the capacity of a C array and of the values that go with it,
- * keeping the root over the values current.
+ * buffers from scheme__gc_temp_malloc(), keeping the root over the values
+ * current.
  */
-static bool grow(void **items, size_t item_size, scheme_value **values,
-                 size_t values_per_item, size_t *cap, scheme__gc_root *root) {
+static bool grow(scheme_gc *gc, void **items, size_t item_size,
+                 scheme_value **values, size_t values_per_item, size_t *cap,
+                 scheme__gc_root *root) {
   size_t n = *cap != 0 ? *cap * 2 : 16;
   if (n > SIZE_MAX / item_size ||
       n > SIZE_MAX / (values_per_item * sizeof(scheme_value)))
     return false;
-  void *p = realloc(*items, n * item_size);
+  void *p = scheme__gc_temp_realloc(gc, *items, n * item_size);
   if (p == NULL)
     return false;
   *items = p;
-  scheme_value *v = realloc(*values, n * values_per_item * sizeof(**values));
+  scheme_value *v = scheme__gc_temp_realloc(
+      gc, *values, n * values_per_item * sizeof(**values));
   if (v == NULL)
     return false;
   *values = v;
@@ -227,7 +230,7 @@ static scheme_value *top_values(reader *r) {
 static scheme_status push(reader *r, frame_kind kind,
                           scheme_lexer_position start) {
   if (r->depth == r->frame_cap &&
-      !grow((void **)&r->frames, sizeof(frame), &r->values, FRAME_VALUES,
+      !grow(r->gc, (void **)&r->frames, sizeof(frame), &r->values, FRAME_VALUES,
             &r->frame_cap, &r->frame_root))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   frame *f = &r->frames[r->depth];
@@ -262,8 +265,8 @@ static scheme_status define_label(reader *r, const scheme_token *tok) {
   if (idmap_get(r->label_index, tok->value.label + 1, &index))
     return fail(r, SCHEME_READ_ERROR_DUPLICATE_LABEL, tok->start);
   if (r->label_count == r->label_cap &&
-      !grow((void **)&r->labels, sizeof(label), &r->label_values, LABEL_VALUES,
-            &r->label_cap, &r->label_root))
+      !grow(r->gc, (void **)&r->labels, sizeof(label), &r->label_values,
+            LABEL_VALUES, &r->label_cap, &r->label_root))
     return SCHEME_ERROR_OUT_OF_MEMORY;
 
   /* A fresh pair stands for the datum until it is complete. */
@@ -313,6 +316,7 @@ static void patch_slot(reader *r, scheme_value *slot) {
 
 /* Objects still to be patched, each visited once. */
 typedef struct {
+  scheme_gc *gc;
   scheme_value *items;
   size_t depth;
   size_t cap;
@@ -327,7 +331,10 @@ static bool visit(walk *w, scheme_value v) {
     return false;
   if (w->depth == w->cap) {
     size_t n = w->cap != 0 ? w->cap * 2 : 64;
-    scheme_value *items = realloc(w->items, n * sizeof(*items));
+    if (n > SIZE_MAX / sizeof(scheme_value))
+      return false;
+    scheme_value *items =
+        scheme__gc_temp_realloc(w->gc, w->items, n * sizeof(*items));
     if (items == NULL)
       return false;
     w->items = items;
@@ -339,7 +346,7 @@ static bool visit(walk *w, scheme_value v) {
 
 /* Replaces all placeholders in datum, which may contain cycles. */
 static scheme_status patch(reader *r, scheme_value datum) {
-  walk w = {NULL, 0, 0, idmap_new_counted(scheme__gc_counter(r->gc))};
+  walk w = {r->gc, NULL, 0, 0, idmap_new_counted(scheme__gc_counter(r->gc))};
   bool ok = w.visited != NULL && visit(&w, datum);
   while (ok && w.depth > 0) {
     scheme_value v = w.items[--w.depth];
@@ -356,15 +363,20 @@ static scheme_status patch(reader *r, scheme_value datum) {
       }
     }
   }
-  free(w.items);
+  scheme__gc_temp_free(w.items);
   idmap_free(w.visited);
   return status_of(ok);
 }
 
-/* Copies the text of a token; the caller frees it. */
+/*
+ * Copies the text of a token; the caller frees it with
+ * scheme__gc_temp_free().
+ */
 static scheme_status token_text(reader *r, const scheme_token *tok,
                                 uint8_t **out) {
-  uint8_t *text = malloc(tok->text_len + 1);
+  if (tok->text_len == SIZE_MAX)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  uint8_t *text = scheme__gc_temp_malloc(r->gc, tok->text_len + 1);
   if (text == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_lexer_text(r->lexer, tok, text);
@@ -391,7 +403,7 @@ static scheme_status atom(reader *r, const scheme_token *tok,
     s = status_of(scheme_intern_utf8(r->gc, text, tok->text_len, out));
     break;
   }
-  free(text);
+  scheme__gc_temp_free(text);
   return s;
 }
 
@@ -660,7 +672,7 @@ scheme_status scheme_read(scheme_gc *gc, scheme_value port,
   r.label_index = idmap_new_counted(scheme__gc_counter(gc));
   r.placeholders = idmap_new_counted(scheme__gc_counter(gc));
   if (map != NULL)
-    r.positions = idmap_new();
+    r.positions = idmap_new_counted(scheme__gc_counter(gc));
   if (r.label_index == NULL || r.placeholders == NULL ||
       (map != NULL && r.positions == NULL))
     s = SCHEME_ERROR_OUT_OF_MEMORY;
@@ -684,10 +696,10 @@ scheme_status scheme_read(scheme_gc *gc, scheme_value port,
   scheme__gc_pop_root(gc, &r.label_root);
   scheme__gc_pop_root(gc, &r.frame_root);
   SCHEME_GC_UNPROTECT(gc, port);
-  free(r.frames);
-  free(r.values);
-  free(r.labels);
-  free(r.label_values);
+  scheme__gc_temp_free(r.frames);
+  scheme__gc_temp_free(r.values);
+  scheme__gc_temp_free(r.labels);
+  scheme__gc_temp_free(r.label_values);
   scheme__gc_allow(gc);
   return s;
 }
