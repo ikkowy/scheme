@@ -131,7 +131,7 @@ static inline scheme_status scheme__mutable(scheme_vm *vm, scheme_value v,
 /** The length of a proper list, false for other values. */
 bool scheme__list_length(scheme_value v, size_t *out);
 
-/** Builds a list of count values, which must be reachable from roots. */
+/** Builds a list of count values from an array of roots. */
 bool scheme__list_from(scheme_gc *gc, const scheme_value *values, size_t count,
                        scheme_value *out);
 

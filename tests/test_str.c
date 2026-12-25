@@ -162,18 +162,20 @@ static void test_strings_in_pairs(void) {
 }
 
 /*
- * The string is held in an unprotected local. That is safe, because during
- * widening it is an argument, which scheme_string_set protects.
+ * Widening allocates, so the string may move; the protected variable
+ * follows it.
  */
 static void test_widening_protects_string(void) {
   enum { LENGTH = 10000, ROUNDS = 100 };
   scheme_gc *gc = scheme_gc_new();
   for (int round = 0; round < ROUNDS; round++) {
     scheme_value s = scheme_false();
+    SCHEME_GC_PROTECT(gc, s);
     CHECK(scheme_make_string(gc, LENGTH, 'x', &s));
     CHECK(scheme_string_set(gc, s, LENGTH - 1, 0x1F600));
     CHECK_EQ_INT(scheme_string_ref(s, 0), 'x');
     CHECK_EQ_INT(scheme_string_ref(s, LENGTH - 1), 0x1F600);
+    SCHEME_GC_UNPROTECT(gc, s);
   }
   scheme_gc_free(gc);
 }

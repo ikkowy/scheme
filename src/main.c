@@ -82,6 +82,8 @@ static scheme_status print_text(scheme_gc *gc, scheme_value port,
 
 static scheme_status print_syntax_error(scheme_gc *gc, scheme_value port,
                                         const scheme_syntax_error *e) {
+  scheme_value form = e->form;
+  SCHEME_GC_PROTECT(gc, form);
   scheme_status s = print_position(gc, port, e->position);
   if (s == SCHEME_OK)
     s = print_text(gc, port, "syntax error: ");
@@ -90,28 +92,37 @@ static scheme_status print_syntax_error(scheme_gc *gc, scheme_value port,
   if (s == SCHEME_OK)
     s = print_text(gc, port, ": ");
   if (s == SCHEME_OK)
-    s = scheme_write(gc, e->form, port, SCHEME_WRITE);
+    s = scheme_write(gc, form, port, SCHEME_WRITE);
+  SCHEME_GC_UNPROTECT(gc, form);
   return s;
 }
 
 static scheme_status print_raised(scheme_gc *gc, scheme_value port,
                                   scheme_value obj) {
+  SCHEME_GC_PROTECT(gc, obj);
+  scheme_status s;
   if (!scheme_is_error_object(obj)) {
-    scheme_status s = print_text(gc, port, "uncaught exception: ");
-    return s != SCHEME_OK ? s : scheme_write(gc, obj, port, SCHEME_WRITE);
+    s = print_text(gc, port, "uncaught exception: ");
+    if (s == SCHEME_OK)
+      s = scheme_write(gc, obj, port, SCHEME_WRITE);
+    SCHEME_GC_UNPROTECT(gc, obj);
+    return s;
   }
-  scheme_status s = print_position(gc, port, scheme_error_object_position(obj));
+  s = print_position(gc, port, scheme_error_object_position(obj));
   if (s == SCHEME_OK)
     s = print_text(gc, port, "error: ");
   if (s == SCHEME_OK)
     s = scheme_write(gc, scheme_error_object_message(obj), port,
                      SCHEME_DISPLAY);
   scheme_value l = scheme_error_object_irritants(obj);
+  SCHEME_GC_PROTECT(gc, l);
   for (; s == SCHEME_OK && scheme_is_pair(l); l = scheme_cdr(l)) {
     s = print_text(gc, port, " ");
     if (s == SCHEME_OK)
       s = scheme_write(gc, scheme_car(l), port, SCHEME_WRITE);
   }
+  SCHEME_GC_UNPROTECT(gc, l);
+  SCHEME_GC_UNPROTECT(gc, obj);
   return s;
 }
 
@@ -119,6 +130,7 @@ static scheme_status print_result(scheme_gc *gc, scheme_value port,
                                   scheme_value result) {
   scheme_status s = SCHEME_OK;
   size_t n = scheme_vm_value_count(result);
+  SCHEME_GC_PROTECT(gc, result);
   for (size_t k = 0; k < n && s == SCHEME_OK; k++) {
     scheme_value v = scheme_vm_value(result, k);
     if (n == 1 && scheme_is_unspecified(v))
@@ -127,6 +139,7 @@ static scheme_status print_result(scheme_gc *gc, scheme_value port,
     if (s == SCHEME_OK)
       s = scheme_newline(gc, port);
   }
+  SCHEME_GC_UNPROTECT(gc, result);
   return s;
 }
 
@@ -147,7 +160,7 @@ typedef struct {
 static bool step(const session *ss, scheme_status *status, bool *failed) {
   scheme_gc *gc = ss->gc;
   scheme_value err = ss->err;
-  scheme_source_map *map = scheme_source_map_new();
+  scheme_source_map *map = scheme_source_map_new(gc);
   if (map == NULL ||
       (ss->file != NULL && !scheme_source_map_set_name(map, ss->file))) {
     scheme_source_map_free(map);

@@ -69,7 +69,7 @@ static scheme_status run_binary(scheme_gc *gc, binary_impl *impl,
   scheme_status s = impl(gc, a, b, &r);
   if (s == SCHEME_ERROR_OUT_OF_MEMORY) {
     scheme_gc_collect(gc);
-    s = impl(gc, a, b, &r);
+    s = impl(gc, args[0], args[1], &r);
   }
   SCHEME_GC_UNPROTECT(gc, args);
   if (s == SCHEME_OK)
@@ -86,7 +86,7 @@ static scheme_status run_pair(scheme_gc *gc, pair_impl *impl, scheme_value a,
   scheme_status s = impl(gc, a, b, r);
   if (s == SCHEME_ERROR_OUT_OF_MEMORY) {
     scheme_gc_collect(gc);
-    s = impl(gc, a, b, r);
+    s = impl(gc, args[0], args[1], r);
   }
   SCHEME_GC_UNPROTECT(gc, args);
   if (s == SCHEME_OK) {
@@ -310,7 +310,11 @@ static scheme_status compare_impl(scheme_gc *gc, scheme_value a, scheme_value b,
     order = compare_doubles(x, (double)scheme_fixnum_value(e));
   } else {
     scheme_value exact;
-    if (!scheme__double_to_exact(gc, x, &exact) || !exact_compare(exact, e, &c))
+    SCHEME_GC_PROTECT(gc, e);
+    bool ok =
+        scheme__double_to_exact(gc, x, &exact) && exact_compare(exact, e, &c);
+    SCHEME_GC_UNPROTECT(gc, e);
+    if (!ok)
       return SCHEME_ERROR_OUT_OF_MEMORY;
     order = (scheme_order)c;
   }
@@ -325,7 +329,7 @@ scheme_status scheme_compare(scheme_gc *gc, scheme_value x, scheme_value y,
   scheme_status s = compare_impl(gc, x, y, out);
   if (s == SCHEME_ERROR_OUT_OF_MEMORY) {
     scheme_gc_collect(gc);
-    s = compare_impl(gc, x, y, out);
+    s = compare_impl(gc, args[0], args[1], out);
   }
   SCHEME_GC_UNPROTECT(gc, args);
   return s;
@@ -342,8 +346,11 @@ scheme_status scheme_number_equal(scheme_gc *gc, scheme_value z1,
   split(z2, &r2, &i2);
   scheme_order real_order, imag_order = SCHEME_ORDER_EQUAL;
   scheme_status s = scheme_compare(gc, r1, r2, &real_order);
-  if (s == SCHEME_OK && real_order == SCHEME_ORDER_EQUAL)
+  if (s == SCHEME_OK && real_order == SCHEME_ORDER_EQUAL) {
+    split(args[0], &r1, &i1);
+    split(args[1], &r2, &i2);
     s = scheme_compare(gc, i1, i2, &imag_order);
+  }
   SCHEME_GC_UNPROTECT(gc, args);
   if (s == SCHEME_OK)
     *out = real_order == SCHEME_ORDER_EQUAL && imag_order == SCHEME_ORDER_EQUAL;
@@ -433,6 +440,8 @@ static scheme_status real_arith(scheme_gc *gc, arith_op op, scheme_value a,
 static scheme_status componentwise(scheme_gc *gc, arith_op op, scheme_value ar,
                                    scheme_value ai, scheme_value br,
                                    scheme_value bi, scheme_value *out) {
+  SCHEME_GC_PROTECT(gc, ai);
+  SCHEME_GC_PROTECT(gc, bi);
   scheme_value t[2] = {fixnum(0), fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
   scheme_status s = real_arith(gc, op, ar, br, &t[0]);
@@ -441,6 +450,8 @@ static scheme_status componentwise(scheme_gc *gc, arith_op op, scheme_value ar,
   if (s == SCHEME_OK)
     s = status_of(scheme_make_rectangular(gc, t[0], t[1], out));
   SCHEME_GC_UNPROTECT(gc, t);
+  SCHEME_GC_UNPROTECT(gc, bi);
+  SCHEME_GC_UNPROTECT(gc, ai);
   return s;
 }
 
@@ -448,6 +459,8 @@ static scheme_status componentwise(scheme_gc *gc, arith_op op, scheme_value ar,
 static scheme_status multiply_both(scheme_gc *gc, arith_op op, scheme_value a,
                                    scheme_value b, scheme_value c,
                                    scheme_value d, scheme_value *out) {
+  SCHEME_GC_PROTECT(gc, c);
+  SCHEME_GC_PROTECT(gc, d);
   scheme_value t[2] = {fixnum(0), fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
   scheme_status s = real_arith(gc, OP_MUL, a, b, &t[0]);
@@ -456,6 +469,8 @@ static scheme_status multiply_both(scheme_gc *gc, arith_op op, scheme_value a,
   if (s == SCHEME_OK)
     s = real_arith(gc, op, t[0], t[1], out);
   SCHEME_GC_UNPROTECT(gc, t);
+  SCHEME_GC_UNPROTECT(gc, d);
+  SCHEME_GC_UNPROTECT(gc, c);
   return s;
 }
 
@@ -466,6 +481,10 @@ static scheme_status exact_complex_arith(scheme_gc *gc, arith_op op,
   scheme_value ar, ai, br, bi;
   split(a, &ar, &ai);
   split(b, &br, &bi);
+  SCHEME_GC_PROTECT(gc, ar);
+  SCHEME_GC_PROTECT(gc, ai);
+  SCHEME_GC_PROTECT(gc, br);
+  SCHEME_GC_PROTECT(gc, bi);
   scheme_value t[3] = {fixnum(0), fixnum(0), fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
   scheme_status s;
@@ -488,6 +507,10 @@ static scheme_status exact_complex_arith(scheme_gc *gc, arith_op op,
   if (s == SCHEME_OK)
     s = status_of(scheme_make_rectangular(gc, t[0], t[1], out));
   SCHEME_GC_UNPROTECT(gc, t);
+  SCHEME_GC_UNPROTECT(gc, bi);
+  SCHEME_GC_UNPROTECT(gc, br);
+  SCHEME_GC_UNPROTECT(gc, ai);
+  SCHEME_GC_UNPROTECT(gc, ar);
   return s;
 }
 
@@ -571,6 +594,7 @@ static scheme_status negate_impl(scheme_gc *gc, scheme_value z,
   if (!scheme_is_compnum(z))
     return exact_arith(gc, OP_SUB, fixnum(0), z, out);
 
+  SCHEME_GC_PROTECT(gc, z);
   scheme_value t[2] = {fixnum(0), fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
   scheme_status s = negate_impl(gc, scheme_compnum_real(z), &t[0]);
@@ -579,6 +603,7 @@ static scheme_status negate_impl(scheme_gc *gc, scheme_value z,
   if (s == SCHEME_OK)
     s = status_of(scheme_make_rectangular(gc, t[0], t[1], out));
   SCHEME_GC_UNPROTECT(gc, t);
+  SCHEME_GC_UNPROTECT(gc, z);
   return s;
 }
 
@@ -616,7 +641,11 @@ scheme_status scheme_abs(scheme_gc *gc, scheme_value x, scheme_value *out) {
 static scheme_status extremum(scheme_gc *gc, scheme_value a, scheme_value b,
                               bool maximum, scheme_value *out) {
   scheme_order order;
+  SCHEME_GC_PROTECT(gc, a);
+  SCHEME_GC_PROTECT(gc, b);
   scheme_status s = compare_impl(gc, a, b, &order);
+  SCHEME_GC_UNPROTECT(gc, b);
+  SCHEME_GC_UNPROTECT(gc, a);
   if (s != SCHEME_OK)
     return s;
   scheme_value r;
@@ -655,9 +684,9 @@ static scheme_status via_exact(scheme_gc *gc, binary_impl *impl, scheme_value a,
                                scheme_value b, scheme_value *out) {
   scheme_value t[3] = {a, b, fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
-  scheme_status s = scheme_exact(gc, a, &t[0]);
+  scheme_status s = scheme_exact(gc, t[0], &t[0]);
   if (s == SCHEME_OK)
-    s = scheme_exact(gc, b, &t[1]);
+    s = scheme_exact(gc, t[1], &t[1]);
   if (s == SCHEME_OK)
     s = impl(gc, t[0], t[1], &t[2]);
   if (s == SCHEME_OK)
@@ -1073,9 +1102,9 @@ static scheme_status rationalize_impl(scheme_gc *gc, scheme_value x,
 
   scheme_value t[3] = {x, y, fixnum(0)};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
-  scheme_status s = scheme_exact(gc, x, &t[0]);
+  scheme_status s = scheme_exact(gc, t[0], &t[0]);
   if (s == SCHEME_OK)
-    s = scheme_exact(gc, y, &t[1]);
+    s = scheme_exact(gc, t[1], &t[1]);
   if (s == SCHEME_OK)
     s = abs_impl(gc, t[1], &t[1]);
   if (s == SCHEME_OK)
@@ -1227,11 +1256,11 @@ static scheme_status log_base_impl(scheme_gc *gc, scheme_value z,
     if (x >= 0.0 && b == 10.0)
       return make_flonum(gc, log10(x), out);
   }
-  scheme_value t[2] = {fixnum(0), fixnum(0)};
+  scheme_value t[2] = {z, base};
   SCHEME_GC_PROTECT_ARRAY(gc, t);
-  scheme_status s = elementary(gc, FN_LOG, z, &t[0]);
+  scheme_status s = elementary(gc, FN_LOG, t[0], &t[0]);
   if (s == SCHEME_OK)
-    s = elementary(gc, FN_LOG, base, &t[1]);
+    s = elementary(gc, FN_LOG, t[1], &t[1]);
   if (s == SCHEME_OK)
     s = arith(gc, OP_DIV, t[0], t[1], out);
   SCHEME_GC_UNPROTECT(gc, t);

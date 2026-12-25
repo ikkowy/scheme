@@ -13,6 +13,8 @@
 struct scheme_source_map {
   idmap *positions;
   char *name;
+  scheme_gc *gc;
+  scheme__gc_weak_map weak;
 };
 
 /*
@@ -35,7 +37,7 @@ static scheme_lexer_position unpack_position(uintptr_t v) {
   return p;
 }
 
-scheme_source_map *scheme_source_map_new(void) {
+scheme_source_map *scheme_source_map_new(scheme_gc *gc) {
   scheme_source_map *map = malloc(sizeof(*map));
   if (map == NULL)
     return NULL;
@@ -45,6 +47,8 @@ scheme_source_map *scheme_source_map_new(void) {
     return NULL;
   }
   map->name = NULL;
+  map->gc = gc;
+  scheme__gc_add_weak_map(gc, &map->weak, &map->positions);
   return map;
 }
 
@@ -65,6 +69,7 @@ const char *scheme_source_map_name(const scheme_source_map *map) {
 void scheme_source_map_free(scheme_source_map *map) {
   if (map == NULL)
     return;
+  scheme__gc_remove_weak_map(map->gc, &map->weak);
   idmap_free(map->positions);
   free(map->name);
   free(map);
@@ -636,12 +641,16 @@ scheme_status scheme_read(scheme_gc *gc, scheme_value port,
                           scheme_source_map *map, scheme_value *out,
                           scheme_read_error *error) {
   reader r = {0};
+  /* The maps of the reader are keyed by addresses. */
+  scheme__gc_inhibit(gc);
   r.gc = gc;
   r.port = port;
   r.error = error;
   scheme_status s = scheme__port_begin_read(port, &r.lexer);
-  if (s != SCHEME_OK)
+  if (s != SCHEME_OK) {
+    scheme__gc_allow(gc);
     return s;
+  }
 
   SCHEME_GC_PROTECT(gc, port);
   r.frame_root = (scheme__gc_root){NULL, 0, NULL};
@@ -679,5 +688,6 @@ scheme_status scheme_read(scheme_gc *gc, scheme_value port,
   free(r.values);
   free(r.labels);
   free(r.label_values);
+  scheme__gc_allow(gc);
   return s;
 }

@@ -111,3 +111,24 @@ bool idmap_next(const idmap *map, size_t *index, uintptr_t *key,
 size_t idmap_memory_size(const idmap *map) {
   return sizeof(*map) + map->cap * sizeof(entry);
 }
+
+bool idmap_rekey(idmap *map, uintptr_t (*rekey)(void *context, uintptr_t key),
+                 void *context) {
+  idmap rekeyed = {calloc(map->cap, sizeof(entry)), map->cap, 0};
+  if (rekeyed.slots == NULL)
+    return false;
+  for (size_t i = 0; i < map->cap; i++) {
+    if (map->slots[i].key == 0)
+      continue;
+    uintptr_t key = rekey(context, map->slots[i].key);
+    if (key != 0) {
+      entry *e = find(&rekeyed, key);
+      assert(e->key == 0);
+      *e = (entry){key, map->slots[i].value};
+      rekeyed.count++;
+    }
+  }
+  free(map->slots);
+  *map = rekeyed;
+  return true;
+}

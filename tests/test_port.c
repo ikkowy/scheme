@@ -443,7 +443,7 @@ static void test_positions(void) {
   CHECK(char_is(c, 0xFEFF));
   scheme_read_char(gc, p, &c);
   CHECK(char_is(c, 'x'));
-  scheme_source_map *map = scheme_source_map_new();
+  scheme_source_map *map = scheme_source_map_new(gc);
   CHECK_EQ_INT(scheme_read(gc, p, map, &d, NULL), SCHEME_OK);
   CHECK(scheme_is_symbol(d));
   CHECK_EQ_INT(scheme_read(gc, p, map, &d, NULL), SCHEME_OK);

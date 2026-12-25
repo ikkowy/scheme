@@ -37,7 +37,9 @@ static bool copy(const void *src, size_t size, void **out) {
 bool scheme__make_code(scheme_gc *gc, const scheme__code_template *t,
                        scheme_value *out) {
   scheme_value constants;
-  if (!scheme_make_vector(gc, t->constant_count, scheme_false(), &constants))
+  /* Never moving, it lets the machine keep a pointer to the constants. */
+  if (!scheme__make_pinned_vector(gc, t->constant_count, scheme_false(),
+                                  &constants))
     return false;
   for (size_t k = 0; k < t->constant_count; k++)
     scheme_vector_set(gc, constants, k, t->constants[k]);
@@ -105,18 +107,21 @@ bool scheme__make_closure(scheme_gc *gc, scheme_value code, size_t count,
 bool scheme__make_continuation(scheme_gc *gc, const scheme_value *stack,
                                size_t length, scheme_value winders,
                                scheme_value *out) {
-  scheme_value *copy_of_stack;
-  if (length > SIZE_MAX / sizeof(scheme_value) ||
-      !copy(stack, length * sizeof(scheme_value), (void **)&copy_of_stack))
+  if (length > SIZE_MAX / sizeof(scheme_value))
     return false;
   SCHEME_GC_PROTECT(gc, winders);
   scheme__continuation *k = (scheme__continuation *)scheme_gc_allocate(
       gc, SCHEME_TYPE_CONTINUATION, sizeof(*k));
   SCHEME_GC_UNPROTECT(gc, winders);
-  if (k == NULL) {
-    free(copy_of_stack);
+  if (k == NULL)
     return false;
-  }
+  /* Copied only now, after the stack has seen the last collection. */
+  scheme_value *copy_of_stack;
+  k->stack = NULL;
+  k->length = 0;
+  k->winders = scheme_false();
+  if (!copy(stack, length * sizeof(scheme_value), (void **)&copy_of_stack))
+    return false;
   scheme__gc_account(gc, length * sizeof(scheme_value));
   k->stack = copy_of_stack;
   k->length = length;

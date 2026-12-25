@@ -161,7 +161,7 @@ bool scheme__make_code(scheme_gc *gc, const scheme__code_template *t,
 bool scheme__make_closure(scheme_gc *gc, scheme_value code, size_t count,
                           scheme_value *out);
 
-/** Copies length values, which must be reachable from roots. */
+/** Copies length values from an array of roots. */
 bool scheme__make_continuation(scheme_gc *gc, const scheme_value *stack,
                                size_t length, scheme_value winders,
                                scheme_value *out);
@@ -169,7 +169,7 @@ bool scheme__make_continuation(scheme_gc *gc, const scheme_value *stack,
 bool scheme__make_box(scheme_gc *gc, scheme_value value, scheme_value *out);
 
 /**
- * Packs count values, which must be reachable from roots. A single value
+ * Packs count values from an array of roots. A single value
  * is returned as it is.
  */
 bool scheme__make_values(scheme_gc *gc, const scheme_value *values,

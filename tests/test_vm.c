@@ -74,23 +74,25 @@ static void describe(scheme_value port, scheme_status s, scheme_value result,
 static scheme_status eval_text(const char *text, size_t len,
                                scheme_value *result,
                                scheme_syntax_error *error) {
-  scheme_value port, form = scheme_false();
+  scheme_value port, form = scheme_false(), value = scheme_unspecified();
   CHECK_EQ_INT(scheme_open_input_utf8(gc, (const uint8_t *)text, len, &port),
                SCHEME_OK);
   SCHEME_GC_PROTECT(gc, port);
   SCHEME_GC_PROTECT(gc, form);
+  SCHEME_GC_PROTECT(gc, value);
   scheme_status s = SCHEME_OK;
-  *result = scheme_unspecified();
   for (;;) {
-    scheme_source_map *map = scheme_source_map_new();
+    scheme_source_map *map = scheme_source_map_new(gc);
     CHECK(map != NULL);
     s = scheme_read(gc, port, map, &form, NULL);
     if (s == SCHEME_OK && !scheme_is_eof(form))
-      s = scheme_vm_eval(vm, form, map, result, error);
+      s = scheme_vm_eval(vm, form, map, &value, error);
     scheme_source_map_free(map);
     if (s != SCHEME_OK || scheme_is_eof(form))
       break;
   }
+  *result = value;
+  SCHEME_GC_UNPROTECT(gc, value);
   SCHEME_GC_UNPROTECT(gc, form);
   SCHEME_GC_UNPROTECT(gc, port);
   return s;
@@ -99,9 +101,10 @@ static scheme_status eval_text(const char *text, size_t len,
 static void check_eval(int line, const char *text, const char *expected) {
   scheme_value result, out;
   scheme_syntax_error error;
-  scheme_status s = eval_text(text, strlen(text), &result, &error);
+  /* Opened first, so that nothing moves before the result is written. */
   CHECK_EQ_INT(scheme_open_output_string(gc, &out), SCHEME_OK);
   SCHEME_GC_PROTECT(gc, out);
+  scheme_status s = eval_text(text, strlen(text), &result, &error);
   describe(out, s, result, &error);
   const scheme__port *p = scheme__port_of(out);
   check_count++;

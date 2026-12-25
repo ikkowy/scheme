@@ -23,6 +23,10 @@ typedef struct {
 bool scheme_make_vector(scheme_gc *gc, size_t length, scheme_value fill,
                         scheme_value *out);
 
+/** Like scheme_make_vector(), but the vector never moves. */
+bool scheme__make_pinned_vector(scheme_gc *gc, size_t length, scheme_value fill,
+                                scheme_value *out);
+
 static inline bool scheme_is_vector(scheme_value v) {
   return scheme__is_object(v) &&
          scheme__object_of(v)->type == SCHEME_TYPE_VECTOR;

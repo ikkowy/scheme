@@ -494,6 +494,8 @@ scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
 
   scheme_value args[2] = {datum, port};
   SCHEME_GC_PROTECT_ARRAY(gc, args);
+  /* The datum is walked with pointers into it. */
+  scheme__gc_inhibit(gc);
   output o = {.gc = gc, .port = port, .len = 0, .status = SCHEME_OK};
   idmap *labels = NULL;
   if (style != SCHEME_WRITE_SIMPLE) {
@@ -506,6 +508,7 @@ scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
     write_datum(&o, datum, labels, style == SCHEME_DISPLAY);
   flush_output(&o);
   idmap_free(labels);
+  scheme__gc_allow(gc);
   SCHEME_GC_UNPROTECT(gc, args);
   return o.status;
 }

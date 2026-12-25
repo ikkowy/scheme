@@ -61,11 +61,14 @@ PRIMITIVE(p_values) {
 /* Calls a procedure with the values of a result as its arguments. */
 PRIMITIVE(p_apply_values) {
   scheme_gc *gc = scheme__vm_gc(vm);
-  scheme_value list;
-  bool ok;
+  scheme_value list = scheme_empty_list();
+  bool ok = true;
   if (scheme__is_values(args[1])) {
-    const scheme__values *v = scheme__values_of(args[1]);
-    ok = scheme__list_from(gc, v->values, v->count, &list);
+    SCHEME_GC_PROTECT(gc, list);
+    for (size_t k = scheme__values_of(args[1])->count; ok && k-- > 0;)
+      ok = scheme_make_pair(gc, scheme__values_of(args[1])->values[k], list,
+                            &list);
+    SCHEME_GC_UNPROTECT(gc, list);
   } else {
     ok = scheme_make_pair(gc, args[1], scheme_empty_list(), &list);
   }
@@ -223,7 +226,7 @@ PRIMITIVE(p_compile_next) {
   scheme_gc *gc = scheme__vm_gc(vm);
   size_t len = scheme_string_utf8_length(args[2]);
   char *name = malloc(len + 1);
-  scheme_source_map *map = scheme_source_map_new();
+  scheme_source_map *map = scheme_source_map_new(gc);
   if (name == NULL || map == NULL) {
     free(name);
     scheme_source_map_free(map);

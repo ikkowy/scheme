@@ -3,6 +3,7 @@
 #include "bytevector.h"
 #include "environment.h"
 #include "error_object.h"
+#include "idmap.h"
 #include "number.h"
 #include "port.h"
 #include "procedure.h"
@@ -14,75 +15,116 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+static_assert(sizeof(scheme__object) == 8, "the header takes one word");
 
 enum {
   NURSERY_SIZE = 2 * 1024 * 1024,
   /* The nursery grows while most young objects survive, up to this. */
   MAX_NURSERY_GROWTH = 8,
-  /* Old objects may grow to this many nurseries before a full collection. */
+  /* The heap may grow to this many nurseries before a major collection. */
   MIN_MAJOR_NURSERIES = 4,
-  INITIAL_MARK_STACK = 256,
-  /* Objects up to POOL_CLASSES * POOL_GRAIN bytes live in pools. */
-  POOL_GRAIN = 16,
-  POOL_CLASSES = 4,
-  POOL_BLOCK_SIZE = 64 * 1024,
-  /* The type of a pool slot that holds no object. */
-  TYPE_FREE = 0xFF
+  /* Survivor and old-space blocks. */
+  BLOCK_SIZE = 256 * 1024,
+  /* Larger objects are pinned rather than copied. */
+  LARGE_OBJECT = 8 * 1024,
+  /* Room for the header and the forwarding address. */
+  MIN_OBJECT = 16,
+  INITIAL_ARRAY = 64,
+  /* Every this many collections of the stress mode is a major one. */
+  STRESS_MAJOR_EVERY = 8,
+  /* The type of an object that has been copied. */
+  TYPE_FORWARD = 0xFF
 };
 
-/* A block of equal slots for small objects. */
-typedef struct pool_block {
-  struct pool_block *next;
-  size_t slot_size;
-  size_t slot_count;
-  max_align_t slots[];
-} pool_block;
+/* Flags in the gc field of the header. */
+enum {
+  FLAG_PINNED = 1,
+  /* Survived one minor collection. */
+  FLAG_SURVIVOR = 2,
+  /* Copied by the running collection but not yet scanned. */
+  FLAG_FRESH = 4
+};
 
-/*
- * Objects that survive a collection become old and stay where they are.
- * A minor collection marks and sweeps only the young ones; old objects that
- * may refer to young ones are remembered by the write barrier.
- */
+typedef struct chunk {
+  struct chunk *next;
+  size_t size; /* bytes for objects */
+  size_t used;
+  max_align_t data[];
+} chunk;
+
+/* Objects packed into a list of chunks. */
+typedef struct {
+  chunk *first;
+  chunk *last;
+  size_t bytes;
+  size_t count;
+} space;
+
+/* Where scanning a space has got to. */
+typedef struct {
+  chunk *c;
+  size_t offset;
+} cursor;
+
+typedef struct {
+  scheme__object **items;
+  size_t len;
+  size_t cap;
+} object_array;
+
 struct scheme_gc {
-  /* Objects allocated since the last collection. */
-  scheme__object *young;
-  /* Old objects outside the pools; the others are found in the blocks. */
-  scheme__object *objects;
-  pool_block *blocks[POOL_CLASSES];
-  /* Free slots of each class, linked through their next fields. */
-  scheme__object *free_slots[POOL_CLASSES];
+  scheme__gc_head head; /* must come first */
+  space eden;
+  space survivors;
+  space old;
+  object_array pinned;
+  /* Movable objects owning buffers, young and old. */
+  object_array young_owners;
+  object_array old_owners;
+
   size_t object_count;
-  /* Objects after the last collection, which are all old. */
-  size_t old_count;
   size_t allocated;
-  /* Allocated since the last collection; a collection follows past it. */
+  /* Allocated since the last collection, buffers included. */
   size_t young_bytes;
   size_t nursery_size;
   size_t base_nursery_size;
-  /* Allocated after the last collection, then by old objects only. */
-  size_t old_bytes;
   size_t major_threshold;
-  scheme__gc_root *roots;
 
-  /* Old objects written since the last collection. */
-  scheme__object **remembered;
-  size_t remembered_len;
-  size_t remembered_cap;
-  /* An old object could not be remembered: only a major collection helps. */
-  bool remembered_lost;
-  /* The running collection spares old objects. */
-  bool minor;
-  /* Instead of marking, children are checked for missing barriers. */
+  scheme__gc_weak_map *weak_maps;
+  /* Collections are put off while this is not zero. */
+  unsigned inhibit;
+  bool collecting;
+  bool major;
+  /*
+   * Movable objects copied by the running major collection have this as
+   * their mark, all others the opposite.
+   */
+  bool color;
+  /* Children are checked for missing barriers instead of copied. */
   bool checking;
   bool check_failed;
 
-  /* Gray objects: marked, but their children are not yet. */
-  scheme__object **mark_stack;
-  size_t mark_stack_len;
-  size_t mark_stack_cap;
-  size_t mark_stack_limit;
-  bool mark_overflow;
+  /* Old objects that may refer to young ones. */
+  object_array remembered;
+  /* An old object could not be remembered: only a major collection helps. */
+  bool remembered_lost;
+
+  /* Pinned objects marked by a major collection but not yet scanned. */
+  object_array gray;
+  size_t gray_limit;
+  bool gray_overflow;
+
+  /* Counts that the running collection gathers. */
+  size_t copied_bytes;
+  size_t copied_count;
+
+  size_t stress;
+  size_t stress_count;
+  size_t stress_collections;
 
   scheme__symbol_table symbols;
 };
@@ -128,9 +170,11 @@ static size_t object_size(const scheme__object *obj) {
            ((const scheme__values *)obj)->count * sizeof(scheme_value);
   case SCHEME_TYPE_ERROR_OBJECT:
     return sizeof(scheme__error_object);
-  case SCHEME_TYPE_ENVIRONMENT:
-    return sizeof(scheme__environment) +
-           idmap_memory_size(((const scheme__environment *)obj)->cells);
+  case SCHEME_TYPE_ENVIRONMENT: {
+    const scheme__environment *e = (const scheme__environment *)obj;
+    return sizeof(*e) + idmap_memory_size(e->cells) +
+           (e->imported != NULL ? idmap_memory_size(e->imported) : 0);
+  }
   case SCHEME_TYPE_CODE: {
     const scheme__code *c = (const scheme__code *)obj;
     return sizeof(*c) + c->length * sizeof(*c->code) +
@@ -155,6 +199,29 @@ static size_t object_size(const scheme__object *obj) {
   }
 }
 
+/* Movable objects that own buffers, which must be freed with them. */
+static bool owns_buffers(scheme_type type) {
+  return type == SCHEME_TYPE_STRING || type == SCHEME_TYPE_BIGNUM ||
+         type == SCHEME_TYPE_CONTINUATION;
+}
+
+/* Objects that C code refers to by address for long. */
+static bool is_pinned_type(scheme_type type) {
+  switch (type) {
+  case SCHEME_TYPE_SYMBOL:
+  case SCHEME_TYPE_CODE:
+  case SCHEME_TYPE_CELL:
+  case SCHEME_TYPE_ENVIRONMENT:
+  case SCHEME_TYPE_PRIMITIVE:
+  case SCHEME_TYPE_PORT:
+  case SCHEME_TYPE_RECORD_TYPE:
+  case SCHEME_TYPE_MACRO:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /* Frees the buffers an object owns. */
 static void finalize(scheme__object *obj) {
   if (obj->type == SCHEME_TYPE_STRING)
@@ -174,190 +241,232 @@ static void finalize(scheme__object *obj) {
   }
 }
 
-/* The pool class of objects of a size, or -1 for none. */
-static int size_class(size_t size) {
-#ifdef SCHEME_GC_NO_POOLS
-  /* Every object of its own lets memory checkers see each one. */
-  (void)size;
-  return -1;
-#else
-  return size <= POOL_CLASSES * POOL_GRAIN
-             ? (int)((size + POOL_GRAIN - 1) / POOL_GRAIN) - 1
-             : -1;
-#endif
+/* Out of memory in the middle of a collection, which cannot be undone. */
+static void fail(const char *what) {
+  fprintf(stderr, "fatal: out of memory while %s\n", what);
+  abort();
 }
 
-static scheme__object *slot_at(const pool_block *b, size_t k) {
-  return (scheme__object *)((char *)b->slots + k * b->slot_size);
-}
-
-/* Adds a block of free slots to class c. */
-static bool add_block(scheme_gc *gc, int c) {
-  size_t slot_size = (size_t)(c + 1) * POOL_GRAIN;
-  size_t count = (POOL_BLOCK_SIZE - sizeof(pool_block)) / slot_size;
-  pool_block *b = malloc(sizeof(pool_block) + count * slot_size);
-  if (b == NULL)
-    return false;
-  b->slot_size = slot_size;
-  b->slot_count = count;
-  b->next = gc->blocks[c];
-  gc->blocks[c] = b;
-  for (size_t k = count; k-- > 0;) {
-    scheme__object *slot = slot_at(b, k);
-    slot->type = TYPE_FREE;
-    slot->next = gc->free_slots[c];
-    gc->free_slots[c] = slot;
+static bool reserve(object_array *a, size_t extra) {
+  if (a->cap - a->len >= extra)
+    return true;
+  size_t cap = a->cap > 0 ? a->cap : INITIAL_ARRAY;
+  while (cap - a->len < extra) {
+    if (cap > SIZE_MAX / 2 / sizeof(*a->items))
+      return false;
+    cap *= 2;
   }
+  scheme__object **items = realloc(a->items, cap * sizeof(*items));
+  if (items == NULL)
+    return false;
+  a->items = items;
+  a->cap = cap;
   return true;
 }
 
-/*
- * Pushes a marked object whose children still need marking. If the stack
- * cannot grow, the object stays marked and the overflow is noted, so that
- * a later heap scan reaches its children.
- */
-static void push_gray(scheme_gc *gc, scheme__object *obj) {
-  if (gc->mark_stack_len == gc->mark_stack_cap) {
-    size_t cap =
-        gc->mark_stack_cap > 0 ? gc->mark_stack_cap * 2 : INITIAL_MARK_STACK;
-    if (cap > gc->mark_stack_limit)
-      cap = gc->mark_stack_limit;
-    scheme__object **stack = NULL;
-    if (cap > gc->mark_stack_cap && cap <= SIZE_MAX / sizeof(*stack))
-      stack = realloc(gc->mark_stack, cap * sizeof(*stack));
-    if (stack == NULL) {
-      gc->mark_overflow = true;
-      return;
-    }
-    gc->mark_stack = stack;
-    gc->mark_stack_cap = cap;
+static bool push(object_array *a, scheme__object *obj) {
+  if (!reserve(a, 1))
+    return false;
+  a->items[a->len++] = obj;
+  return true;
+}
+
+static scheme__object *at(const chunk *c, size_t offset) {
+  return (scheme__object *)((char *)c->data + offset);
+}
+
+static bool add_chunk(space *s, size_t size) {
+  chunk *c = malloc(sizeof(chunk) + size);
+  if (c == NULL)
+    return false;
+  c->next = NULL;
+  c->size = size;
+  c->used = 0;
+  if (s->last != NULL)
+    s->last->next = c;
+  else
+    s->first = c;
+  s->last = c;
+  return true;
+}
+
+/* Bumps the pointer of the last chunk; NULL if it lacks room. */
+static scheme__object *take(space *s, size_t size) {
+  chunk *c = s->last;
+  if (c == NULL || c->size - c->used < size)
+    return NULL;
+  scheme__object *obj = at(c, c->used);
+  c->used += size;
+  s->bytes += size;
+  s->count++;
+  return obj;
+}
+
+static scheme__object *take_or_grow(space *s, size_t size, size_t block) {
+  scheme__object *obj = take(s, size);
+  if (obj == NULL && add_chunk(s, size > block ? size : block))
+    obj = take(s, size);
+  return obj;
+}
+
+static void free_chunks(chunk *c) {
+  while (c != NULL) {
+    chunk *next = c->next;
+    free(c);
+    c = next;
   }
-  gc->mark_stack[gc->mark_stack_len++] = obj;
 }
 
-static void mark_value(scheme_gc *gc, scheme_value v) {
+static bool is_young(scheme_value v) {
+  return scheme__is_object(v) && !scheme__object_of(v)->old;
+}
+
+static scheme__object **forward_slot(scheme__object *obj) {
+  return (scheme__object **)(obj + 1);
+}
+
+static void push_gray(scheme_gc *gc, scheme__object *obj) {
+  if (gc->gray.len >= gc->gray_limit || !push(&gc->gray, obj))
+    gc->gray_overflow = true;
+}
+
+/* Copies a young object, or any movable one in a major collection. */
+static scheme__object *copy(scheme_gc *gc, scheme__object *obj) {
+  size_t size = obj->size;
+  bool promote = gc->major || (obj->gc & FLAG_SURVIVOR) ||
+                 gc->survivors.bytes + size > gc->nursery_size;
+  space *to = promote ? &gc->old : &gc->survivors;
+  scheme__object *new = take_or_grow(to, size, BLOCK_SIZE);
+  if (new == NULL)
+    fail("copying objects");
+  memcpy(new, obj, size);
+  new->old = promote;
+  new->remembered = false;
+  new->marked = gc->color;
+  new->gc = (uint8_t)((promote ? 0 : FLAG_SURVIVOR) | FLAG_FRESH);
+  obj->type = TYPE_FORWARD;
+  *forward_slot(obj) = new;
+  gc->copied_bytes += size;
+  gc->copied_count++;
+  return new;
+}
+
+/* The value v has after the collection, copying its object if need be. */
+static scheme_value evacuate(scheme_gc *gc, scheme_value v) {
   if (!scheme__is_object(v))
-    return;
+    return v;
   scheme__object *obj = scheme__object_of(v);
-  if (obj->marked || (gc->minor && obj->old))
-    return;
-  obj->marked = true;
-  push_gray(gc, obj);
+  if (obj->type == TYPE_FORWARD)
+    return scheme__value_of(*forward_slot(obj));
+  if (obj->gc & FLAG_PINNED) {
+    if (gc->major && !obj->marked) {
+      obj->marked = true;
+      push_gray(gc, obj);
+    }
+    return v;
+  }
+  if (gc->major ? obj->marked == gc->color : (obj->gc & FLAG_FRESH) || obj->old)
+    return v;
+  return scheme__value_of(copy(gc, obj));
 }
 
-/* A child of the object mark_children() is called for. */
-static void visit(scheme_gc *gc, scheme_value v) {
-  if (!gc->checking)
-    mark_value(gc, v);
-  else if (scheme__is_object(v) && !scheme__object_of(v)->old)
-    gc->check_failed = true;
+/*
+ * Updates a field; 1 if it then refers to a young object. Results are
+ * combined with | so that every field is visited.
+ */
+static unsigned visit(scheme_gc *gc, scheme_value *field) {
+  if (gc->checking) {
+    if (is_young(*field))
+      gc->check_failed = true;
+    return 0;
+  }
+  *field = evacuate(gc, *field);
+  return is_young(*field) ? 1 : 0;
 }
 
-static void mark_children(scheme_gc *gc, const scheme__object *obj) {
+static unsigned visit_all(scheme_gc *gc, scheme_value *fields, size_t n) {
+  unsigned young = 0;
+  for (size_t k = 0; k < n; k++)
+    young |= visit(gc, &fields[k]);
+  return young;
+}
+
+/* Updates the fields of obj; true if one refers to a young object. */
+static bool scan_object(scheme_gc *gc, scheme__object *obj) {
+  obj->gc &= (uint8_t)~FLAG_FRESH;
   switch ((scheme_type)obj->type) {
   case SCHEME_TYPE_PAIR: {
-    const scheme__pair *p = (const scheme__pair *)obj;
-    visit(gc, p->car);
-    visit(gc, p->cdr);
-    break;
+    scheme__pair *p = (scheme__pair *)obj;
+    return visit(gc, &p->car) | visit(gc, &p->cdr);
   }
   case SCHEME_TYPE_VECTOR: {
-    const scheme__vector *v = (const scheme__vector *)obj;
-    for (size_t k = 0; k < v->length; k++)
-      visit(gc, v->elements[k]);
-    break;
+    scheme__vector *v = (scheme__vector *)obj;
+    return visit_all(gc, v->elements, v->length);
   }
   case SCHEME_TYPE_RATNUM: {
-    const scheme__ratnum *r = (const scheme__ratnum *)obj;
-    visit(gc, r->numerator);
-    visit(gc, r->denominator);
-    break;
+    scheme__ratnum *r = (scheme__ratnum *)obj;
+    return visit(gc, &r->numerator) | visit(gc, &r->denominator);
   }
   case SCHEME_TYPE_COMPNUM: {
-    const scheme__compnum *c = (const scheme__compnum *)obj;
-    visit(gc, c->real);
-    visit(gc, c->imag);
-    break;
+    scheme__compnum *c = (scheme__compnum *)obj;
+    return visit(gc, &c->real) | visit(gc, &c->imag);
   }
   case SCHEME_TYPE_CLOSURE: {
-    const scheme__closure *c = (const scheme__closure *)obj;
-    visit(gc, c->code);
-    for (size_t k = 0; k < c->count; k++)
-      visit(gc, c->free[k]);
-    break;
+    scheme__closure *c = (scheme__closure *)obj;
+    return visit(gc, &c->code) | visit_all(gc, c->free, c->count);
   }
   case SCHEME_TYPE_CONTINUATION: {
-    const scheme__continuation *k = (const scheme__continuation *)obj;
-    visit(gc, k->winders);
-    for (size_t i = 0; i < k->length; i++)
-      visit(gc, k->stack[i]);
-    break;
+    scheme__continuation *k = (scheme__continuation *)obj;
+    return visit(gc, &k->winders) | visit_all(gc, k->stack, k->length);
   }
   case SCHEME_TYPE_VALUES: {
-    const scheme__values *v = (const scheme__values *)obj;
-    for (size_t k = 0; k < v->count; k++)
-      visit(gc, v->values[k]);
-    break;
+    scheme__values *v = (scheme__values *)obj;
+    return visit_all(gc, v->values, v->count);
   }
   case SCHEME_TYPE_ERROR_OBJECT: {
-    const scheme__error_object *e = (const scheme__error_object *)obj;
-    visit(gc, e->message);
-    visit(gc, e->irritants);
-    break;
+    scheme__error_object *e = (scheme__error_object *)obj;
+    return visit(gc, &e->message) | visit(gc, &e->irritants);
   }
   case SCHEME_TYPE_ENVIRONMENT: {
-    const idmap *cells = ((const scheme__environment *)obj)->cells;
+    /* Its symbols and cells never move, so the maps stay as they are. */
+    scheme__environment *e = (scheme__environment *)obj;
     size_t index = 0;
     uintptr_t symbol, cell;
-    while (idmap_next(cells, &index, &symbol, &cell))
-      visit(gc, cell);
-    visit(gc, ((const scheme__environment *)obj)->system);
-    break;
+    unsigned young = 0;
+    while (idmap_next(e->cells, &index, &symbol, &cell)) {
+      scheme_value v = cell;
+      young |= visit(gc, &v);
+      assert(v == cell);
+    }
+    return young | visit(gc, &e->system);
   }
   case SCHEME_TYPE_CODE: {
-    const scheme__code *c = (const scheme__code *)obj;
-    visit(gc, c->constants);
-    visit(gc, c->name);
-    break;
+    scheme__code *c = (scheme__code *)obj;
+    return visit(gc, &c->constants) | visit(gc, &c->name);
   }
   case SCHEME_TYPE_BOX:
-    visit(gc, ((const scheme__box *)obj)->value);
-    break;
+    return visit(gc, &((scheme__box *)obj)->value);
   case SCHEME_TYPE_CELL: {
-    const scheme__cell *c = (const scheme__cell *)obj;
-    visit(gc, c->name);
-    visit(gc, c->value);
-    break;
+    scheme__cell *c = (scheme__cell *)obj;
+    return visit(gc, &c->name) | visit(gc, &c->value);
   }
   case SCHEME_TYPE_RECORD_TYPE: {
-    const scheme__record_type *t = (const scheme__record_type *)obj;
-    visit(gc, t->name);
-    visit(gc, t->fields);
-    break;
+    scheme__record_type *t = (scheme__record_type *)obj;
+    return visit(gc, &t->name) | visit(gc, &t->fields);
   }
   case SCHEME_TYPE_RECORD: {
-    const scheme__record *r = (const scheme__record *)obj;
-    visit(gc, r->type);
-    for (size_t k = 0; k < r->count; k++)
-      visit(gc, r->fields[k]);
-    break;
+    scheme__record *r = (scheme__record *)obj;
+    return visit(gc, &r->type) | visit_all(gc, r->fields, r->count);
   }
   case SCHEME_TYPE_IDENTIFIER: {
-    const scheme__identifier *id = (const scheme__identifier *)obj;
-    visit(gc, id->name);
-    visit(gc, id->env);
-    visit(gc, id->token);
-    break;
+    scheme__identifier *id = (scheme__identifier *)obj;
+    return visit(gc, &id->name) | visit(gc, &id->env) | visit(gc, &id->token);
   }
   case SCHEME_TYPE_MACRO: {
-    const scheme__macro *m = (const scheme__macro *)obj;
-    visit(gc, m->name);
-    visit(gc, m->literals);
-    visit(gc, m->rules);
-    visit(gc, m->ellipsis);
-    visit(gc, m->env);
-    visit(gc, m->token);
-    break;
+    scheme__macro *m = (scheme__macro *)obj;
+    return visit(gc, &m->name) | visit(gc, &m->literals) |
+           visit(gc, &m->rules) | visit(gc, &m->ellipsis) | visit(gc, &m->env) |
+           visit(gc, &m->token);
   }
   case SCHEME_TYPE_STRING:
   case SCHEME_TYPE_SYMBOL:
@@ -366,253 +475,157 @@ static void mark_children(scheme_gc *gc, const scheme__object *obj) {
   case SCHEME_TYPE_FLONUM:
   case SCHEME_TYPE_PORT:
   case SCHEME_TYPE_PRIMITIVE:
-    break;
+    return false;
   default:
     assert(!"not a heap type");
+    return false;
   }
-}
-
-static void drain_mark_stack(scheme_gc *gc) {
-  while (gc->mark_stack_len > 0)
-    mark_children(gc, gc->mark_stack[--gc->mark_stack_len]);
-}
-
-static void mark_list(scheme_gc *gc, const scheme__object *list) {
-  for (const scheme__object *o = list; o != NULL; o = o->next) {
-    if (o->marked) {
-      mark_children(gc, o);
-      drain_mark_stack(gc);
-    }
-  }
-}
-
-static void mark_remembered(scheme_gc *gc) {
-  for (size_t i = 0; i < gc->remembered_len; i++) {
-    mark_children(gc, gc->remembered[i]);
-    drain_mark_stack(gc);
-  }
-}
-
-static void mark(scheme_gc *gc) {
-  gc->mark_overflow = false;
-  for (const scheme__gc_root *r = gc->roots; r != NULL; r = r->prev) {
-    for (size_t i = 0; i < r->count; i++) {
-      mark_value(gc, r->values[i]);
-      drain_mark_stack(gc);
-    }
-  }
-  if (gc->minor)
-    mark_remembered(gc);
-
-  /*
-   * Marked objects whose children were lost are found by a heap scan. In
-   * a minor collection, only young objects get marked.
-   */
-  while (gc->mark_overflow) {
-    gc->mark_overflow = false;
-    mark_list(gc, gc->young);
-    if (gc->minor)
-      continue;
-    mark_list(gc, gc->objects);
-    for (int c = 0; c < POOL_CLASSES; c++) {
-      for (const pool_block *b = gc->blocks[c]; b != NULL; b = b->next) {
-        for (size_t k = 0; k < b->slot_count; k++) {
-          const scheme__object *o = slot_at(b, k);
-          if (o->type != TYPE_FREE && o->marked) {
-            mark_children(gc, o);
-            drain_mark_stack(gc);
-          }
-        }
-      }
-    }
-  }
-}
-
-static void release(scheme_gc *gc, scheme__object *obj) {
-  gc->allocated -= object_size(obj);
-  gc->object_count--;
-  finalize(obj);
-}
-
-/*
- * Frees the dead objects of a class and gives back blocks left empty. The
- * free slots of the other blocks make up the free list anew.
- */
-static void sweep_pool(scheme_gc *gc, int c) {
-  gc->free_slots[c] = NULL;
-  pool_block **link = &gc->blocks[c];
-  while (*link != NULL) {
-    pool_block *b = *link;
-    scheme__object *free_slots = gc->free_slots[c];
-    size_t live = 0;
-    for (size_t k = 0; k < b->slot_count; k++) {
-      scheme__object *o = slot_at(b, k);
-      if (o->type != TYPE_FREE && o->marked) {
-        o->marked = false;
-        live++;
-        continue;
-      }
-      if (o->type != TYPE_FREE) {
-        release(gc, o);
-        o->type = TYPE_FREE;
-      }
-      o->next = free_slots;
-      free_slots = o;
-    }
-    if (live == 0) {
-      *link = b->next;
-      free(b);
-    } else {
-      gc->free_slots[c] = free_slots;
-      link = &b->next;
-    }
-  }
-}
-
-/*
- * Frees the dead young objects and makes the others old. A minor collection
- * clears their marks and gives freed slots back at once; a major one leaves
- * both to the sweep of the old objects that follows.
- */
-static void sweep_young(scheme_gc *gc) {
-  scheme__object *obj = gc->young;
-  gc->young = NULL;
-  while (obj != NULL) {
-    scheme__object *next = obj->next;
-    int c = obj->pool;
-    if (obj->marked) {
-      obj->old = true;
-      if (gc->minor)
-        obj->marked = false;
-      if (c < 0) {
-        obj->next = gc->objects;
-        gc->objects = obj;
-      }
-    } else {
-      release(gc, obj);
-      if (c < 0) {
-        free(obj);
-      } else {
-        obj->type = TYPE_FREE;
-        if (gc->minor) {
-          obj->next = gc->free_slots[c];
-          gc->free_slots[c] = obj;
-        }
-      }
-    }
-    obj = next;
-  }
-}
-
-static void sweep_old(scheme_gc *gc) {
-  scheme__object **link = &gc->objects;
-  while (*link != NULL) {
-    scheme__object *obj = *link;
-    if (obj->marked) {
-      obj->marked = false;
-      link = &obj->next;
-    } else {
-      *link = obj->next;
-      release(gc, obj);
-      free(obj);
-    }
-  }
-  for (int c = 0; c < POOL_CLASSES; c++)
-    sweep_pool(gc, c);
-}
-
-static void forget_remembered(scheme_gc *gc) {
-  for (size_t i = 0; i < gc->remembered_len; i++)
-    gc->remembered[i]->remembered = false;
-  gc->remembered_len = 0;
-  gc->remembered_lost = false;
 }
 
 void scheme__gc_remember(scheme_gc *gc, scheme__object *obj) {
-  if (gc->remembered_len == gc->remembered_cap) {
-    size_t cap = gc->remembered_cap > 0 ? gc->remembered_cap * 2 : 256;
-    scheme__object **r = NULL;
-    if (cap <= SIZE_MAX / sizeof(*r))
-      r = realloc(gc->remembered, cap * sizeof(*r));
-    if (r == NULL) {
-      /* Left unremembered, so that the barrier tries again. */
-      gc->remembered_lost = true;
-      return;
-    }
-    gc->remembered = r;
-    gc->remembered_cap = cap;
+  /* Left unremembered on failure, so that the barrier tries again. */
+  if (!push(&gc->remembered, obj)) {
+    gc->remembered_lost = true;
+    return;
   }
   obj->remembered = true;
-  gc->remembered[gc->remembered_len++] = obj;
 }
 
-/* Whether the old objects of a list refer to young ones unremembered. */
-static void check_list(scheme_gc *gc, const scheme__object *list) {
-  for (const scheme__object *o = list; o != NULL; o = o->next) {
-    if (o->old && !o->remembered)
-      mark_children(gc, o);
+/* Scans the objects copied into a space since the cursor; true if any. */
+static bool scan_space(scheme_gc *gc, space *s, cursor *cur) {
+  if (cur->c == NULL) {
+    cur->c = s->first;
+    cur->offset = 0;
+    if (cur->c == NULL)
+      return false;
+  }
+  bool any = false;
+  for (;;) {
+    while (cur->offset < cur->c->used) {
+      scheme__object *obj = at(cur->c, cur->offset);
+      cur->offset += obj->size;
+      /* A promoted object that refers to a survivor must be remembered. */
+      if (scan_object(gc, obj) && obj->old)
+        scheme__gc_remember(gc, obj);
+      any = true;
+    }
+    if (cur->c->next == NULL)
+      return any;
+    cur->c = cur->c->next;
+    cur->offset = 0;
   }
 }
 
-bool scheme__gc_check_barriers(scheme_gc *gc) {
-  gc->checking = true;
-  gc->check_failed = false;
-  check_list(gc, gc->objects);
-  for (int c = 0; c < POOL_CLASSES; c++) {
-    for (const pool_block *b = gc->blocks[c]; b != NULL; b = b->next) {
-      for (size_t k = 0; k < b->slot_count; k++) {
-        const scheme__object *o = slot_at(b, k);
-        if (o->type != TYPE_FREE && o->old && !o->remembered)
-          mark_children(gc, o);
-      }
+static bool scan_gray(scheme_gc *gc) {
+  bool any = false;
+  while (gc->gray.len > 0) {
+    scan_object(gc, gc->gray.items[--gc->gray.len]);
+    any = true;
+  }
+  if (gc->gray_overflow) {
+    /* Marked objects whose fields were missed are found among all. */
+    gc->gray_overflow = false;
+    for (size_t i = 0; i < gc->pinned.len; i++) {
+      if (gc->pinned.items[i]->marked)
+        scan_object(gc, gc->pinned.items[i]);
+    }
+    any = true;
+  }
+  return any;
+}
+
+/* Keeps the remembered objects that still refer to young ones. */
+static void scan_remembered(scheme_gc *gc) {
+  object_array *r = &gc->remembered;
+  size_t n = r->len;
+  r->len = 0;
+  for (size_t i = 0; i < n; i++) {
+    scheme__object *obj = r->items[i];
+    obj->remembered = false;
+    if (scan_object(gc, obj)) {
+      obj->remembered = true;
+      r->items[r->len++] = obj;
     }
   }
-  gc->checking = false;
-  return !gc->check_failed || gc->remembered_lost;
 }
 
-scheme_gc *scheme_gc_new(void) {
-  scheme_gc *gc = calloc(1, sizeof(*gc));
-  if (gc == NULL)
-    return NULL;
-  scheme__gc_set_nursery_size(gc, NURSERY_SIZE);
-  gc->mark_stack_limit = SIZE_MAX;
-  return gc;
+static void forget_remembered(scheme_gc *gc) {
+  for (size_t i = 0; i < gc->remembered.len; i++)
+    gc->remembered.items[i]->remembered = false;
+  gc->remembered.len = 0;
+  gc->remembered_lost = false;
 }
 
-static void free_list(scheme__object *obj) {
-  while (obj != NULL) {
-    scheme__object *next = obj->next;
-    /* Young objects in pools go with their blocks. */
-    if (obj->pool < 0) {
+/* Whether an object outlived the running collection, and where it went. */
+static scheme__object *survivor_of(const scheme_gc *gc, scheme__object *obj) {
+  if (obj->type == TYPE_FORWARD)
+    return *forward_slot(obj);
+  if (obj->gc & FLAG_PINNED)
+    return !gc->major || obj->marked ? obj : NULL;
+  return obj->old && !gc->major ? obj : NULL;
+}
+
+/* Finalizes the dead owners of buffers; the others move to their list. */
+static void sweep_owners(scheme_gc *gc, object_array *list, size_t *freed) {
+  size_t n = list->len;
+  list->len = 0;
+  for (size_t i = 0; i < n; i++) {
+    scheme__object *obj = list->items[i];
+    scheme__object *alive = survivor_of(gc, obj);
+    if (alive == NULL) {
+      *freed += object_size(obj) - obj->size;
+      finalize(obj);
+    } else if (alive->old && list == &gc->young_owners) {
+      gc->old_owners.items[gc->old_owners.len++] = alive;
+    } else {
+      list->items[list->len++] = alive;
+    }
+  }
+}
+
+/* A key is the address of an object plus less than its alignment. */
+static uintptr_t rekey(void *context, uintptr_t key) {
+  uintptr_t offset = key & 7;
+  scheme__object *alive =
+      survivor_of(context, (scheme__object *)(key - offset));
+  return alive != NULL ? (uintptr_t)alive + offset : 0;
+}
+
+/* Frees the unmarked pinned objects; returns how many. */
+static size_t sweep_pinned(scheme_gc *gc, size_t *freed) {
+  size_t n = gc->pinned.len;
+  gc->pinned.len = 0;
+  for (size_t i = 0; i < n; i++) {
+    scheme__object *obj = gc->pinned.items[i];
+    if (obj->marked) {
+      obj->marked = false;
+      gc->pinned.items[gc->pinned.len++] = obj;
+    } else {
+      *freed += object_size(obj);
       finalize(obj);
       free(obj);
     }
-    obj = next;
   }
+  return n - gc->pinned.len;
 }
 
-void scheme_gc_free(scheme_gc *gc) {
-  if (gc == NULL)
-    return;
-  free_list(gc->young);
-  free_list(gc->objects);
-  for (int c = 0; c < POOL_CLASSES; c++) {
-    pool_block *b = gc->blocks[c];
-    while (b != NULL) {
-      pool_block *next = b->next;
-      for (size_t k = 0; k < b->slot_count; k++) {
-        if (slot_at(b, k)->type != TYPE_FREE)
-          finalize(slot_at(b, k));
-      }
-      free(b);
-      b = next;
-    }
+/* Gives eden one empty block of the nursery size. */
+static void renew_eden(scheme_gc *gc, chunk *old) {
+#ifdef SCHEME_GC_FRESH_SPACES
+  /* Freed memory lets memory checkers catch stale addresses. */
+  free_chunks(old);
+  old = NULL;
+#endif
+  if (old != NULL && old->size == gc->nursery_size) {
+    free_chunks(old->next);
+    old->next = NULL;
+    old->used = 0;
+    gc->eden.first = gc->eden.last = old;
+  } else {
+    free_chunks(old);
+    if (!add_chunk(&gc->eden, gc->nursery_size))
+      gc->eden.first = gc->eden.last = NULL;
   }
-  free(gc->mark_stack);
-  free(gc->remembered);
-  free(gc->symbols.slots);
-  free(gc);
 }
 
 /*
@@ -621,7 +634,7 @@ void scheme_gc_free(scheme_gc *gc) {
  * rather than bytes, so that one large survivor does not count as many.
  */
 static void adapt_nursery(scheme_gc *gc, size_t young) {
-  size_t survived = gc->object_count - gc->old_count;
+  size_t survived = gc->copied_count;
   size_t most = gc->base_nursery_size * MAX_NURSERY_GROWTH;
   if (survived > young / 2 && gc->nursery_size <= most / 2)
     gc->nursery_size *= 2;
@@ -629,49 +642,198 @@ static void adapt_nursery(scheme_gc *gc, size_t young) {
     gc->nursery_size /= 2;
 }
 
-static void collect(scheme_gc *gc, bool minor) {
-  size_t young = gc->object_count - gc->old_count;
-  gc->minor = minor;
-  assert(!minor || scheme__gc_check_barriers(gc));
-  mark(gc);
-  /* Remembered objects may die in a major collection. */
-  forget_remembered(gc);
-  scheme__symbol_table_remove_unmarked(&gc->symbols, minor);
-  sweep_young(gc);
-  if (minor)
-    adapt_nursery(gc, young);
-  if (!minor) {
-    sweep_old(gc);
+static void collect(scheme_gc *gc, bool major) {
+  if (gc->inhibit > 0 || gc->collecting)
+    return;
+  gc->collecting = true;
+  major = major || gc->remembered_lost;
+  assert(major || scheme__gc_check_barriers(gc));
+  gc->major = major;
+  if (major)
+    gc->color = !gc->color;
+  gc->copied_bytes = gc->copied_count = 0;
+  if (!reserve(&gc->old_owners, gc->young_owners.len))
+    fail("collecting");
+
+  space eden = gc->eden;
+  space survivors = gc->survivors;
+  space old = gc->old;
+  gc->eden = gc->survivors = (space){0};
+  cursor in_survivors = {NULL, 0};
+  cursor in_old = {old.last, old.last != NULL ? old.last->used : 0};
+  if (major)
+    gc->old = (space){0}, in_old.c = NULL;
+
+  for (scheme__gc_root *r = gc->head.roots; r != NULL; r = r->prev) {
+    for (size_t i = 0; i < r->count; i++)
+      r->values[i] = evacuate(gc, r->values[i]);
+  }
+  if (major)
+    forget_remembered(gc);
+  else
+    scan_remembered(gc);
+  for (;;) {
+    bool any = scan_space(gc, &gc->survivors, &in_survivors);
+    any |= scan_space(gc, &gc->old, &in_old);
+    any |= scan_gray(gc);
+    if (!any)
+      break;
+  }
+
+  /* Old owners first, so that young ones just promoted are not swept. */
+  size_t freed = 0;
+  if (major) {
+    sweep_owners(gc, &gc->old_owners, &freed);
+    scheme__symbol_table_remove_unmarked(&gc->symbols, false);
+  }
+  sweep_owners(gc, &gc->young_owners, &freed);
+  for (scheme__gc_weak_map *w = gc->weak_maps; w != NULL; w = w->next) {
+    if (*w->map != NULL && !idmap_rekey(*w->map, rekey, gc))
+      fail("updating maps");
+  }
+
+  size_t young = eden.count + survivors.count;
+  size_t from_bytes = eden.bytes + survivors.bytes;
+  size_t from_count = young;
+  if (major) {
+    from_count += old.count + sweep_pinned(gc, &freed);
+    from_bytes += old.bytes;
+    free_chunks(old.first);
+  }
+  gc->allocated -= from_bytes - gc->copied_bytes + freed;
+  gc->object_count -= from_count - gc->copied_count;
+  if (major) {
     size_t least = gc->base_nursery_size * MIN_MAJOR_NURSERIES;
     gc->major_threshold = gc->allocated > least / 2 ? gc->allocated * 2 : least;
+  } else {
+    adapt_nursery(gc, young);
   }
-  gc->minor = false;
+  free_chunks(survivors.first);
+  renew_eden(gc, eden.first);
   gc->young_bytes = 0;
-  gc->old_bytes = gc->allocated;
-  gc->old_count = gc->object_count;
+  gc->major = false;
+  gc->collecting = false;
 }
 
-void scheme_gc_collect(scheme_gc *gc) { collect(gc, false); }
+void scheme_gc_collect(scheme_gc *gc) { collect(gc, true); }
 
-void scheme__gc_collect_minor(scheme_gc *gc) {
-  collect(gc, !gc->remembered_lost);
-}
+void scheme__gc_collect_minor(scheme_gc *gc) { collect(gc, false); }
 
 /* Collects first if the size would overfill the nursery. */
 static void make_room(scheme_gc *gc, size_t size) {
+  if (gc->stress > 0 && ++gc->stress_count >= gc->stress) {
+    gc->stress_count = 0;
+    collect(gc, ++gc->stress_collections % STRESS_MAJOR_EVERY == 0);
+    return;
+  }
   if (gc->young_bytes > gc->nursery_size ||
       size > gc->nursery_size - gc->young_bytes)
-    /* A large object counts as old already: it may well survive. */
-    collect(gc, gc->old_bytes <= gc->major_threshold &&
-                    size <= gc->major_threshold - gc->old_bytes &&
-                    !gc->remembered_lost);
+    collect(gc, gc->allocated > gc->major_threshold ||
+                    size > gc->major_threshold - gc->allocated);
+}
+
+static void init_header(scheme__object *obj, scheme_type type, size_t size,
+                        uint8_t flags) {
+  obj->type = (uint8_t)type;
+  obj->immutable = false;
+  obj->old = false;
+  obj->remembered = false;
+  obj->marked = false;
+  obj->gc = flags;
+  obj->size = (uint16_t)(size <= UINT16_MAX ? size : 0);
+}
+
+/* Rounds the size up to whole words and room for a forwarding address. */
+static size_t movable_size(size_t size) {
+  size = (size + 7) & ~(size_t)7;
+  return size < MIN_OBJECT ? MIN_OBJECT : size;
+}
+
+static scheme__object *allocate_pinned(scheme_gc *gc, scheme_type type,
+                                       size_t size) {
+  make_room(gc, size);
+  scheme__object *obj = NULL;
+  for (int attempt = 0; attempt < 2 && obj == NULL; attempt++) {
+    if (attempt > 0)
+      collect(gc, true);
+    /* Born old, it is remembered until its fields are set. */
+    if (reserve(&gc->pinned, 1) && reserve(&gc->remembered, 1))
+      obj = malloc(size < MIN_OBJECT ? MIN_OBJECT : size);
+  }
+  if (obj == NULL)
+    return NULL;
+  assert(((uintptr_t)obj & 7) == 0);
+  init_header(obj, type, size, FLAG_PINNED);
+  obj->old = true;
+  gc->pinned.items[gc->pinned.len++] = obj;
+  scheme__gc_remember(gc, obj);
+  gc->allocated += size;
+  gc->young_bytes += size;
+  gc->object_count++;
+  return obj;
+}
+
+scheme__object *scheme__gc_allocate_pinned(scheme_gc *gc, scheme_type type,
+                                           size_t size) {
+  assert(size >= sizeof(scheme__object));
+  return allocate_pinned(gc, type, size);
+}
+
+static scheme__object *finish(scheme_gc *gc, scheme__object *obj,
+                              scheme_type type, size_t size) {
+  init_header(obj, type, size, 0);
+  obj->marked = gc->color;
+  if (owns_buffers(type))
+    gc->young_owners.items[gc->young_owners.len++] = obj;
+  gc->allocated += size;
+  gc->young_bytes += size;
+  gc->object_count++;
+  return obj;
+}
+
+scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
+                                   size_t size) {
+  scheme__object *obj = scheme__gc_allocate_quick(gc, type, size);
+  if (obj != NULL)
+    return obj;
+  assert(size >= sizeof(scheme__object));
+  if (size > LARGE_OBJECT || is_pinned_type(type))
+    return allocate_pinned(gc, type, size);
+  size = movable_size(size);
+  make_room(gc, size);
+  for (int attempt = 0; attempt < 2 && obj == NULL; attempt++) {
+    if (attempt > 0)
+      collect(gc, true);
+    if (owns_buffers(type) && !reserve(&gc->young_owners, 1))
+      continue;
+    obj = take(&gc->eden, size);
+    if (obj == NULL && gc->inhibit == 0 && gc->eden.last != NULL &&
+        gc->eden.last->used > 0)
+      collect(gc, false), obj = take(&gc->eden, size);
+    if (obj == NULL && add_chunk(&gc->eden, gc->nursery_size))
+      obj = take(&gc->eden, size);
+  }
+  return obj != NULL ? finish(gc, obj, type, size) : NULL;
+}
+
+scheme__object *scheme__gc_allocate_quick(scheme_gc *gc, scheme_type type,
+                                          size_t size) {
+  assert(size >= sizeof(scheme__object));
+  size = movable_size(size);
+  if (gc->stress > 0 || size > LARGE_OBJECT || is_pinned_type(type) ||
+      (owns_buffers(type) && gc->young_owners.len == gc->young_owners.cap) ||
+      size > gc->nursery_size - gc->young_bytes ||
+      gc->young_bytes > gc->nursery_size)
+    return NULL;
+  scheme__object *obj = take(&gc->eden, size);
+  return obj != NULL ? finish(gc, obj, type, size) : NULL;
 }
 
 void *scheme__gc_malloc(scheme_gc *gc, size_t size) {
   make_room(gc, size);
   void *buffer = malloc(size);
   if (buffer == NULL) {
-    scheme_gc_collect(gc);
+    collect(gc, true);
     buffer = malloc(size);
     if (buffer == NULL)
       return NULL;
@@ -679,17 +841,6 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size) {
   gc->allocated += size;
   gc->young_bytes += size;
   return buffer;
-}
-
-static scheme__object *take_slot(scheme_gc *gc, int c) {
-  if (gc->free_slots[c] == NULL && !add_block(gc, c)) {
-    scheme_gc_collect(gc);
-    if (gc->free_slots[c] == NULL && !add_block(gc, c))
-      return NULL;
-  }
-  scheme__object *slot = gc->free_slots[c];
-  gc->free_slots[c] = slot->next;
-  return slot;
 }
 
 void scheme__gc_account(scheme_gc *gc, size_t size) {
@@ -703,55 +854,71 @@ void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size) {
   free(buffer);
 }
 
-static void init_header(scheme_gc *gc, scheme__object *obj, scheme_type type,
-                        int c) {
-  assert(((uintptr_t)obj & 7) == 0);
-  obj->next = gc->young;
-  gc->young = obj;
-  obj->type = (uint8_t)type;
-  obj->marked = false;
-  obj->immutable = false;
-  obj->old = false;
-  obj->remembered = false;
-  obj->pool = (int8_t)c;
-  gc->object_count++;
-}
-
-scheme__object *scheme__gc_allocate_quick(scheme_gc *gc, scheme_type type,
-                                          size_t size) {
-  assert(size >= sizeof(scheme__object));
-  int c = size_class(size);
-  if (c < 0 || gc->free_slots[c] == NULL ||
-      gc->young_bytes > gc->nursery_size ||
-      size > gc->nursery_size - gc->young_bytes)
-    return NULL;
-  scheme__object *obj = gc->free_slots[c];
-  gc->free_slots[c] = obj->next;
-  gc->allocated += size;
-  gc->young_bytes += size;
-  init_header(gc, obj, type, c);
-  return obj;
-}
-
-scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
-                                   size_t size) {
-  assert(size >= sizeof(scheme__object));
-  int c = size_class(size);
-  scheme__object *obj;
-  if (c >= 0) {
-    make_room(gc, size);
-    obj = take_slot(gc, c);
-    if (obj == NULL)
-      return NULL;
-    gc->allocated += size;
-    gc->young_bytes += size;
-  } else {
-    obj = scheme__gc_malloc(gc, size);
-    if (obj == NULL)
-      return NULL;
+/* Whether the old objects of a space refer to young ones unremembered. */
+static void check_space(scheme_gc *gc, const space *s) {
+  for (chunk *c = s->first; c != NULL; c = c->next) {
+    for (size_t offset = 0; offset < c->used;) {
+      scheme__object *obj = at(c, offset);
+      offset += obj->size;
+      if (obj->old && !obj->remembered)
+        scan_object(gc, obj);
+    }
   }
-  init_header(gc, obj, type, c);
-  return obj;
+}
+
+bool scheme__gc_check_barriers(scheme_gc *gc) {
+  gc->checking = true;
+  gc->check_failed = false;
+  check_space(gc, &gc->old);
+  for (size_t i = 0; i < gc->pinned.len; i++) {
+    if (!gc->pinned.items[i]->remembered)
+      scan_object(gc, gc->pinned.items[i]);
+  }
+  gc->checking = false;
+  return !gc->check_failed || gc->remembered_lost;
+}
+
+scheme_gc *scheme_gc_new(void) {
+  scheme_gc *gc = calloc(1, sizeof(*gc));
+  if (gc == NULL)
+    return NULL;
+  gc->gray_limit = SIZE_MAX;
+  scheme__gc_set_nursery_size(gc, NURSERY_SIZE);
+  if (gc->eden.first == NULL) {
+    free(gc);
+    return NULL;
+  }
+#ifndef NDEBUG
+  const char *stress = getenv("SCHEME_GC_STRESS");
+  if (stress != NULL)
+    gc->stress = strtoul(stress, NULL, 10);
+#endif
+  return gc;
+}
+
+static void finalize_all(object_array *a) {
+  for (size_t i = 0; i < a->len; i++)
+    finalize(a->items[i]);
+  free(a->items);
+}
+
+void scheme_gc_free(scheme_gc *gc) {
+  if (gc == NULL)
+    return;
+  finalize_all(&gc->young_owners);
+  finalize_all(&gc->old_owners);
+  for (size_t i = 0; i < gc->pinned.len; i++) {
+    finalize(gc->pinned.items[i]);
+    free(gc->pinned.items[i]);
+  }
+  free(gc->pinned.items);
+  free_chunks(gc->eden.first);
+  free_chunks(gc->survivors.first);
+  free_chunks(gc->old.first);
+  free(gc->remembered.items);
+  free(gc->gray.items);
+  free(gc->symbols.slots);
+  free(gc);
 }
 
 scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc) { return &gc->symbols; }
@@ -760,27 +927,39 @@ size_t scheme_gc_object_count(const scheme_gc *gc) { return gc->object_count; }
 
 size_t scheme_gc_allocated_bytes(const scheme_gc *gc) { return gc->allocated; }
 
-void scheme__gc_push_root(scheme_gc *gc, scheme__gc_root *root) {
-  root->prev = gc->roots;
-  gc->roots = root;
+void scheme__gc_add_weak_map(scheme_gc *gc, scheme__gc_weak_map *w,
+                             idmap **map) {
+  w->map = map;
+  w->prev = NULL;
+  w->next = gc->weak_maps;
+  if (gc->weak_maps != NULL)
+    gc->weak_maps->prev = w;
+  gc->weak_maps = w;
 }
 
-void scheme__gc_pop_root(scheme_gc *gc, scheme__gc_root *root) {
-  assert(gc->roots == root);
-  gc->roots = root->prev;
+void scheme__gc_remove_weak_map(scheme_gc *gc, scheme__gc_weak_map *w) {
+  if (w->prev != NULL)
+    w->prev->next = w->next;
+  else
+    gc->weak_maps = w->next;
+  if (w->next != NULL)
+    w->next->prev = w->prev;
 }
 
-void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit) {
-  gc->mark_stack_limit = limit;
+void scheme__gc_inhibit(scheme_gc *gc) { gc->inhibit++; }
+
+void scheme__gc_allow(scheme_gc *gc) {
+  assert(gc->inhibit > 0);
+  gc->inhibit--;
 }
 
-size_t scheme__gc_pool_bytes(const scheme_gc *gc) {
-  size_t total = 0;
-  for (int c = 0; c < POOL_CLASSES; c++) {
-    for (const pool_block *b = gc->blocks[c]; b != NULL; b = b->next)
-      total += sizeof(*b) + b->slot_count * b->slot_size;
-  }
-  return total;
+void scheme__gc_set_gray_limit(scheme_gc *gc, size_t limit) {
+  gc->gray_limit = limit;
+}
+
+void scheme__gc_set_stress(scheme_gc *gc, size_t every) {
+  gc->stress = every;
+  gc->stress_count = 0;
 }
 
 size_t scheme__gc_nursery_size(const scheme_gc *gc) { return gc->nursery_size; }
@@ -789,4 +968,9 @@ void scheme__gc_set_nursery_size(scheme_gc *gc, size_t bytes) {
   gc->base_nursery_size = bytes;
   gc->nursery_size = bytes;
   gc->major_threshold = bytes * MIN_MAJOR_NURSERIES;
+  if (gc->eden.first == NULL || gc->eden.first->used == 0) {
+    chunk *old = gc->eden.first;
+    gc->eden = (space){0};
+    renew_eden(gc, old);
+  }
 }

@@ -110,13 +110,13 @@ typedef enum {
 
 /* Header of every heap object. */
 typedef struct scheme__object {
-  struct scheme__object *next; /* list of the objects of a generation */
-  uint8_t type;                /* scheme_type */
-  bool marked;
+  uint8_t type; /* scheme_type */
   bool immutable;
-  bool old;        /* survived a collection */
+  bool old;        /* survived a collection or never moves */
   bool remembered; /* may refer to young objects */
-  int8_t pool;     /* size class of its slot, or -1 */
+  bool marked;
+  uint8_t gc;    /* flags of the collector */
+  uint16_t size; /* bytes the collector copies */
 } scheme__object;
 
 typedef struct {

@@ -17,8 +17,9 @@ static void test_make(void) {
 
   CHECK(!scheme_is_bytevector(scheme_false()));
   CHECK(!scheme_is_bytevector(scheme_make_fixnum(0)));
+  /* Sizes are rounded up to whole words. */
   CHECK_EQ_INT(scheme_gc_allocated_bytes(gc),
-               2 * sizeof(scheme__bytevector) + 4);
+               2 * sizeof(scheme__bytevector) + 8);
   scheme_gc_free(gc);
 }
 

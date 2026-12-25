@@ -32,7 +32,7 @@ PRIMITIVE(p_make_vector) {
       scheme_make_vector(scheme__vm_gc(vm), n, fill, result));
 }
 
-/* A vector of count values, which stay reachable during the allocation. */
+/* A vector of count values from an array of roots. */
 static scheme_status vector_of(scheme_vm *vm, const scheme_value *values,
                                size_t count, scheme_value *result) {
   scheme_value v;
@@ -83,9 +83,16 @@ PRIMITIVE(p_vector_to_list) {
                       &end);
   if (s != SCHEME_OK)
     return s;
-  return out_of_memory_unless(scheme__list_from(
-      scheme__vm_gc(vm), &scheme__vector_of(args[0])->elements[start],
-      end - start, result));
+  scheme_gc *gc = scheme__vm_gc(vm);
+  scheme_value list = scheme_empty_list();
+  SCHEME_GC_PROTECT(gc, list);
+  bool ok = true;
+  for (size_t k = end; ok && k-- > start;)
+    ok = scheme_make_pair(gc, scheme_vector_ref(args[0], k), list, &list);
+  SCHEME_GC_UNPROTECT(gc, list);
+  if (ok)
+    *result = list;
+  return out_of_memory_unless(ok);
 }
 
 PRIMITIVE(p_list_to_vector) {
@@ -154,8 +161,14 @@ PRIMITIVE(p_vector_copy) {
                       &end);
   if (s != SCHEME_OK)
     return s;
-  return vector_of(vm, &scheme__vector_of(args[0])->elements[start],
-                   end - start, result);
+  scheme_value v;
+  if (!scheme_make_vector(scheme__vm_gc(vm), end - start, scheme_false(), &v))
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  for (size_t k = start; k < end; k++)
+    scheme_vector_set(scheme__vm_gc(vm), v, k - start,
+                      scheme_vector_ref(args[0], k));
+  *result = v;
+  return SCHEME_OK;
 }
 
 PRIMITIVE(p_vector_copy_x) {

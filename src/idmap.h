@@ -40,4 +40,13 @@ size_t idmap_memory_size(const idmap *map);
 bool idmap_next(const idmap *map, size_t *index, uintptr_t *key,
                 uintptr_t *value);
 
+/**
+ * Replaces every key k by rekey(context, k), dropping the entry if that
+ * gives zero. New keys must be distinct.
+ *
+ * @return false on allocation failure; the map is then unchanged.
+ */
+bool idmap_rekey(idmap *map, uintptr_t (*rekey)(void *context, uintptr_t key),
+                 void *context);
+
 #endif

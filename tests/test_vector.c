@@ -96,8 +96,8 @@ static void test_deep_nesting(void) {
   scheme_gc_free(gc);
 }
 
-/* A wide vector pushes many children at once onto the mark stack. */
-static void test_wide_vector_with_small_mark_stack(void) {
+/* A vector too large to move, whose many elements move. */
+static void test_wide_vector_with_small_gray_stack(void) {
   enum { WIDTH = 5000 };
   static const size_t limits[] = {0, 1, 10, SIZE_MAX};
   for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); i++) {
@@ -111,7 +111,7 @@ static void test_wide_vector_with_small_mark_stack(void) {
                              scheme_empty_list(), &p));
       scheme_vector_set(gc, v, k, p);
     }
-    scheme__gc_set_mark_stack_limit(gc, limits[i]);
+    scheme__gc_set_gray_limit(gc, limits[i]);
     scheme_gc_collect(gc);
     CHECK_EQ_INT(scheme_gc_object_count(gc), WIDTH + 1);
     bool intact = true;
@@ -131,6 +131,6 @@ int main(void) {
   test_elements_are_reachable();
   test_fill_is_protected();
   test_deep_nesting();
-  test_wide_vector_with_small_mark_stack();
+  test_wide_vector_with_small_gray_stack();
   return CHECK_DONE();
 }

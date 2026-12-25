@@ -268,7 +268,7 @@ static void check_position(int line, const scheme_source_map *map,
 #define CAR_POSITION(map, v, l, c) check_position(__LINE__, map, v, true, l, c)
 
 static void test_source_map(void) {
-  scheme_source_map *map = scheme_source_map_new();
+  scheme_source_map *map = scheme_source_map_new(gc);
   scheme_value port = input("(a\n  (b \"c\")\n #(d) . e) 'x\n(");
   SCHEME_GC_PROTECT(gc, port);
   scheme_value d = scheme_false(), q = scheme_false();
@@ -378,7 +378,7 @@ static void test_large(void) {
   /* A long list with a source map; collections happen along the way. */
   text = repeat("x ", N, ")");
   text[0] = '(';
-  scheme_source_map *map = scheme_source_map_new();
+  scheme_source_map *map = scheme_source_map_new(gc);
   CHECK_EQ_INT(scheme_read(gc, input(text), map, &d, NULL), SCHEME_OK);
   scheme_gc_collect(gc);
   size_t length = 0, misplaced = 0;

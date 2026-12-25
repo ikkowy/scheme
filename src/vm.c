@@ -290,7 +290,8 @@ static scheme_status enter_closure(scheme_vm *vm, size_t base, size_t argc) {
     return overflow(vm, r);
   for (size_t k = 0; k < code->locals; k++)
     push(vm, scheme__unassigned());
-  vm->regs[REG_CLOSURE] = proc;
+  /* The rest list may have moved the closure. */
+  vm->regs[REG_CLOSURE] = STACK[base];
   vm->code = code;
   vm->fp = base;
   vm->pc = 0;
@@ -373,7 +374,9 @@ static scheme_status call(scheme_vm *vm, size_t base) {
       vm->bad_argument = SIZE_MAX;
       vm->message[0] = '\0';
       scheme_value result = scheme_unspecified();
+      SCHEME_GC_PROTECT(vm->gc, result);
       scheme_status s = p->fn(vm, &STACK[base + 1], argc, &result);
+      SCHEME_GC_UNPROTECT(vm->gc, result);
       if (s != SCHEME_OK)
         return primitive_failed(vm, base, argc, s);
       switch (vm->control) {
@@ -1017,7 +1020,7 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
     vm->regs[REG_HANDLERS] = scheme_empty_list();
   }
   SP = 0;
-  vm->regs[REG_CLOSURE] = halt;
+  vm->regs[REG_CLOSURE] = vm->regs[REG_HALT];
   vm->regs[REG_TEMP] = scheme_false();
   vm->running = false;
   return s;

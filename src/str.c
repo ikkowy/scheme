@@ -125,17 +125,20 @@ unicode_codepoint scheme_string_ref(scheme_value s, size_t k) {
   return get(str->data, str->width, k);
 }
 
-/* Converts the characters to a larger width. */
-static bool widen(scheme_gc *gc, scheme_value s, unsigned width) {
-  scheme__string *str = string_of(s);
-  SCHEME_GC_PROTECT(gc, s);
+/* Converts the characters to a larger width; *s may move. */
+static bool widen(scheme_gc *gc, scheme_value *s, unsigned width) {
+  scheme_value v = *s;
+  size_t length = string_of(v)->length;
+  SCHEME_GC_PROTECT(gc, v);
   void *data = NULL;
-  if (str->length <= SIZE_MAX / width)
-    data = scheme__gc_malloc(gc, str->length * width);
-  SCHEME_GC_UNPROTECT(gc, s);
+  if (length <= SIZE_MAX / width)
+    data = scheme__gc_malloc(gc, length * width);
+  SCHEME_GC_UNPROTECT(gc, v);
+  *s = v;
   if (data == NULL)
     return false;
 
+  scheme__string *str = string_of(v);
   for (size_t k = 0; k < str->length; k++)
     put(data, width, k, get(str->data, str->width, k));
   scheme__gc_release(gc, str->data, str->length * str->width);
@@ -151,8 +154,11 @@ bool scheme_string_set(scheme_gc *gc, scheme_value s, size_t k,
   assert(k < str->length);
   assert(unicode_is_scalar(cp));
 
-  if (width_of(cp) > str->width && !widen(gc, s, width_of(cp)))
-    return false;
+  if (width_of(cp) > str->width) {
+    if (!widen(gc, &s, width_of(cp)))
+      return false;
+    str = string_of(s);
+  }
   put(str->data, str->width, k, cp);
   return true;
 }

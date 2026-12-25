@@ -1556,7 +1556,7 @@ static scheme_status read_file(compiler *c, const char *path, bool fold_case,
   if (s != SCHEME_OK)
     return s;
   source_file *file = malloc(sizeof(*file));
-  scheme_source_map *map = scheme_source_map_new();
+  scheme_source_map *map = scheme_source_map_new(c->gc);
   if (file == NULL || map == NULL || !scheme_source_map_set_name(map, path)) {
     free(file);
     scheme_source_map_free(map);
@@ -3379,6 +3379,8 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
                              scheme_syntax_error *error) {
   compiler c;
   memset(&c, 0, sizeof(c));
+  /* The compiler keeps values in structures of its own. */
+  scheme__gc_inhibit(gc);
   c.gc = gc;
   c.env = env;
   c.map = map;
@@ -3451,5 +3453,6 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
   free(c.parse_tasks);
   free(c.gen_tasks);
   free(c.builders);
+  scheme__gc_allow(gc);
   return s;
 }

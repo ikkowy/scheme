@@ -235,30 +235,47 @@ static void test_deep_nesting(void) {
   scheme_gc_free(gc);
 }
 
-static void test_mark_stack_overflow(void) {
-  static const size_t limits[] = {0, 1, 2, 3, 7};
+/* A chain of n pinned vectors, each holding a list of k and the next. */
+static void make_pinned_chain(scheme_gc *gc, int n, scheme_value *chain) {
+  for (int i = 0; i < n; i++) {
+    scheme_value v = scheme_false();
+    SCHEME_GC_PROTECT(gc, v);
+    CHECK(scheme__make_pinned_vector(gc, 2, *chain, &v));
+    scheme_value list = scheme_empty_list();
+    CHECK(make_list(gc, i, &list));
+    scheme_vector_set(gc, v, 0, list);
+    *chain = v;
+    SCHEME_GC_UNPROTECT(gc, v);
+  }
+}
+
+static bool is_pinned_chain_intact(scheme_value chain, int n) {
+  for (int i = n - 1; i >= 0; i--) {
+    if (!scheme_is_vector(chain) ||
+        !is_list_intact(scheme_vector_ref(chain, 0), i))
+      return false;
+    chain = scheme_vector_ref(chain, 1);
+  }
+  return scheme_is_false(chain);
+}
+
+static void test_gray_overflow(void) {
+  enum { N = 50 };
+  static const size_t limits[] = {0, 1, 2, 7};
   for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); i++) {
     scheme_gc *gc = scheme_gc_new();
-    scheme_value tree = scheme_empty_list();
-    scheme_value list = scheme_empty_list();
-    SCHEME_GC_PROTECT(gc, tree);
-    SCHEME_GC_PROTECT(gc, list);
-    CHECK(make_deep_tree(gc, 1000, &tree));
-    CHECK(make_list(gc, 1000, &list));
-    CHECK(scheme_make_pair(gc, tree, list, &list));
-    tree = scheme_empty_list();
+    scheme_value chain = scheme_false();
+    SCHEME_GC_PROTECT(gc, chain);
+    make_pinned_chain(gc, N, &chain);
+    scheme_value garbage = scheme_false();
+    make_pinned_chain(gc, 10, &garbage);
 
-    scheme_value garbage;
-    CHECK(make_deep_tree(gc, 500, &garbage));
-
-    scheme__gc_set_mark_stack_limit(gc, limits[i]);
+    scheme__gc_set_gray_limit(gc, limits[i]);
     scheme_gc_collect(gc);
-    CHECK_EQ_INT(scheme_gc_object_count(gc), 2001);
-    CHECK(is_deep_tree_intact(scheme_car(list), 1000));
-    CHECK(is_list_intact(scheme_cdr(list), 1000));
+    CHECK_EQ_INT(scheme_gc_object_count(gc), N + N * (N - 1) / 2);
+    CHECK(is_pinned_chain_intact(chain, N));
 
-    SCHEME_GC_UNPROTECT(gc, list);
-    SCHEME_GC_UNPROTECT(gc, tree);
+    SCHEME_GC_UNPROTECT(gc, chain);
     scheme_gc_free(gc);
   }
 }
@@ -274,34 +291,25 @@ static void make_sparse(scheme_gc *gc, intptr_t n, intptr_t k,
   }
 }
 
-static void test_pool_blocks(void) {
+static void test_compaction(void) {
   scheme_gc *gc = scheme_gc_new();
   scheme_value kept = scheme_empty_list();
   SCHEME_GC_PROTECT(gc, kept);
 
-  /* A block that holds one object stays with it. */
-  make_sparse(gc, 10000, 10000, &kept);
-  scheme_gc_collect(gc);
-  CHECK_EQ_INT(scheme_gc_object_count(gc), 1);
-  scheme_value garbage;
-  for (int i = 0; i < 20000; i++)
-    CHECK(scheme_make_pair(gc, scheme_true(), scheme_true(), &garbage));
-  CHECK(scheme_is_pair(kept) &&
-        scheme_is_eq(scheme_car(kept), scheme_make_fixnum(0)));
-
-  /* Slots freed in blocks that stay are used again. */
-  kept = scheme_empty_list();
+  /* Survivors move, and only they take room afterwards. */
   make_sparse(gc, 20000, 100, &kept);
+  scheme_value before = kept;
   scheme_gc_collect(gc);
+  CHECK(!scheme_is_eq(kept, before));
   CHECK_EQ_INT(scheme_gc_object_count(gc), 200);
-  size_t before = scheme__gc_pool_bytes(gc);
-  for (int i = 0; i < 10000; i++)
-    CHECK(scheme_make_pair(gc, scheme_true(), scheme_true(), &garbage));
-#ifndef SCHEME_GC_NO_POOLS
-  CHECK(before > 0);
-#endif
-  CHECK_EQ_INT(scheme__gc_pool_bytes(gc), before);
+  CHECK_EQ_INT(scheme_gc_allocated_bytes(gc), 200 * sizeof(scheme__pair));
   CHECK(is_list_intact_sparse(kept, 20000, 100));
+
+  /* The list now lies in one piece, in order. */
+  bool adjacent = true;
+  for (scheme_value p = kept; scheme_is_pair(scheme_cdr(p)); p = scheme_cdr(p))
+    adjacent = adjacent && scheme_cdr(p) == p + sizeof(scheme__pair);
+  CHECK(adjacent);
 
   SCHEME_GC_UNPROTECT(gc, kept);
   scheme_gc_free(gc);
@@ -315,10 +323,17 @@ static void make_garbage(scheme_gc *gc, int n) {
 
 static void test_minor_collection(void) {
   scheme_gc *gc = scheme_gc_new();
+  /* Only the collections asked for here may happen. */
+  scheme__gc_set_stress(gc, 0);
   scheme_value old = scheme_empty_list();
   SCHEME_GC_PROTECT(gc, old);
   CHECK(make_list(gc, 100, &old));
+
+  /* Objects become old in their second minor collection. */
   scheme__gc_collect_minor(gc);
+  CHECK(!scheme__object_of(old)->old);
+  scheme__gc_collect_minor(gc);
+  CHECK(scheme__object_of(old)->old);
   CHECK_EQ_INT(scheme_gc_object_count(gc), 100);
 
   /* Old garbage waits for a major collection, young garbage does not. */
@@ -328,15 +343,13 @@ static void test_minor_collection(void) {
   CHECK_EQ_INT(scheme_gc_object_count(gc), 100);
   CHECK(is_list_intact(old, 99));
 
-  /* Slots of young garbage are used again without a major collection. */
-  make_garbage(gc, 3000);
-  scheme__gc_collect_minor(gc);
-  size_t before = scheme__gc_pool_bytes(gc);
+  /* Young garbage takes no room after a minor collection. */
+  size_t before = scheme_gc_allocated_bytes(gc);
   for (int i = 0; i < 10; i++) {
     make_garbage(gc, 3000);
     scheme__gc_collect_minor(gc);
+    CHECK_EQ_INT(scheme_gc_allocated_bytes(gc), before);
   }
-  CHECK_EQ_INT(scheme__gc_pool_bytes(gc), before);
 
   scheme_gc_collect(gc);
   CHECK_EQ_INT(scheme_gc_object_count(gc), 99);
@@ -348,14 +361,14 @@ static void test_minor_collection(void) {
 
 static void test_write_barrier(void) {
   scheme_gc *gc = scheme_gc_new();
-  /* Both a small and a large vector, inside and outside the pools. */
+  /* Both a small and a large vector, which moves or stays. */
   scheme_value old[4];
   old[0] = old[1] = old[2] = old[3] = scheme_false();
   SCHEME_GC_PROTECT_ARRAY(gc, old);
   CHECK(scheme_make_pair(gc, scheme_false(), scheme_false(), &old[0]));
   CHECK(scheme_make_pair(gc, scheme_false(), scheme_false(), &old[1]));
   CHECK(scheme_make_vector(gc, 3, scheme_false(), &old[2]));
-  CHECK(scheme_make_vector(gc, 100, scheme_false(), &old[3]));
+  CHECK(scheme_make_vector(gc, 2000, scheme_false(), &old[3]));
   scheme_gc_collect(gc);
 
   /* Young values stored into old objects survive minor collections. */
@@ -367,7 +380,7 @@ static void test_write_barrier(void) {
   CHECK(make_list(gc, 30, &young));
   scheme_vector_set(gc, old[2], 1, young);
   CHECK(make_list(gc, 40, &young));
-  scheme_vector_set(gc, old[3], 99, young);
+  scheme_vector_set(gc, old[3], 1999, young);
   CHECK(scheme__gc_check_barriers(gc));
   scheme__gc_collect_minor(gc);
   make_garbage(gc, 1000);
@@ -375,7 +388,7 @@ static void test_write_barrier(void) {
   CHECK(is_list_intact(scheme_car(old[0]), 10));
   CHECK(is_list_intact(scheme_cdr(old[1]), 20));
   CHECK(is_list_intact(scheme_vector_ref(old[2], 1), 30));
-  CHECK(is_list_intact(scheme_vector_ref(old[3], 99), 40));
+  CHECK(is_list_intact(scheme_vector_ref(old[3], 1999), 40));
   CHECK_EQ_INT(scheme_gc_object_count(gc), 4 + 100);
 
   /* A store without the barrier is noticed. */
@@ -403,16 +416,13 @@ static bool intern(scheme_gc *gc, const char *name, scheme_value *out) {
 static void test_symbols_by_generation(void) {
   scheme_gc *gc = scheme_gc_new();
   scheme_value sym, again;
-  CHECK(intern(gc, "old", &sym));
-  SCHEME_GC_PROTECT(gc, sym);
-  scheme__gc_collect_minor(gc);
-  SCHEME_GC_UNPROTECT(gc, sym);
+  CHECK(intern(gc, "first", &sym));
 
-  /* An unreachable old symbol stays interned until a major collection. */
-  CHECK(intern(gc, "young", &again));
+  /* Symbols never move and stay interned until a major collection. */
+  CHECK(intern(gc, "second", &again));
   scheme__gc_collect_minor(gc);
-  CHECK_EQ_INT(scheme_gc_object_count(gc), 1);
-  CHECK(intern(gc, "old", &again));
+  CHECK_EQ_INT(scheme_gc_object_count(gc), 2);
+  CHECK(intern(gc, "first", &again));
   CHECK(scheme_is_eq(again, sym));
   scheme_gc_collect(gc);
   CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
@@ -440,33 +450,101 @@ static void test_nursery_adapts(void) {
   scheme_gc_free(gc);
 }
 
-static void test_minor_mark_stack_overflow(void) {
-  static const size_t limits[] = {0, 1, 2, 7};
-  for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); i++) {
-    scheme_gc *gc = scheme_gc_new();
-    scheme_value old = scheme_empty_list();
-    scheme_value young = scheme_empty_list();
-    SCHEME_GC_PROTECT(gc, old);
-    SCHEME_GC_PROTECT(gc, young);
-    CHECK(scheme_make_pair(gc, scheme_false(), scheme_false(), &old));
-    scheme_gc_collect(gc);
+static void test_pinned_objects(void) {
+  enum { LARGE = 5000 };
+  scheme_gc *gc = scheme_gc_new();
+  scheme_value large = scheme_false(), young = scheme_empty_list();
+  SCHEME_GC_PROTECT(gc, large);
+  SCHEME_GC_PROTECT(gc, young);
 
-    scheme_value tree = scheme_empty_list();
-    CHECK(make_deep_tree(gc, 1000, &tree));
-    scheme_set_car(gc, old, tree);
-    CHECK(make_list(gc, 1000, &young));
-    make_garbage(gc, 500);
+  /* A large vector stays where it is, and keeps young values alive. */
+  CHECK(scheme_make_vector(gc, LARGE, scheme_false(), &large));
+  scheme_value before = large;
+  CHECK(make_list(gc, 100, &young));
+  scheme_vector_set(gc, large, LARGE - 1, young);
+  young = scheme_empty_list();
+  scheme__gc_collect_minor(gc);
+  make_garbage(gc, 1000);
+  scheme__gc_collect_minor(gc);
+  scheme_gc_collect(gc);
+  CHECK(scheme_is_eq(large, before));
+  CHECK(is_list_intact(scheme_vector_ref(large, LARGE - 1), 100));
+  CHECK_EQ_INT(scheme_gc_object_count(gc), 101);
 
-    scheme__gc_set_mark_stack_limit(gc, limits[i]);
-    scheme__gc_collect_minor(gc);
-    CHECK_EQ_INT(scheme_gc_object_count(gc), 2001);
-    CHECK(is_deep_tree_intact(scheme_car(old), 1000));
-    CHECK(is_list_intact(young, 1000));
+  /* It dies with the next major collection. */
+  large = scheme_false();
+  scheme__gc_collect_minor(gc);
+  CHECK_EQ_INT(scheme_gc_object_count(gc), 101);
+  scheme_gc_collect(gc);
+  CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+  CHECK_EQ_INT(scheme_gc_allocated_bytes(gc), 0);
 
-    SCHEME_GC_UNPROTECT(gc, young);
-    SCHEME_GC_UNPROTECT(gc, old);
-    scheme_gc_free(gc);
-  }
+  SCHEME_GC_UNPROTECT(gc, young);
+  SCHEME_GC_UNPROTECT(gc, large);
+  scheme_gc_free(gc);
+}
+
+static void test_weak_map(void) {
+  scheme_gc *gc = scheme_gc_new();
+  scheme_value kept = scheme_false(), dropped = scheme_false();
+  SCHEME_GC_PROTECT(gc, kept);
+  CHECK(make_list(gc, 3, &kept));
+  CHECK(make_list(gc, 3, &dropped));
+  idmap *map = idmap_new();
+  CHECK(map != NULL);
+  CHECK(idmap_put(map, kept, 1));
+  CHECK(idmap_put(map, kept + 1, 2));
+  CHECK(idmap_put(map, dropped, 3));
+  scheme__gc_weak_map weak;
+  scheme__gc_add_weak_map(gc, &weak, &map);
+
+  /* Keys follow their objects, and those of dead ones go. */
+  scheme_gc_collect(gc);
+  uintptr_t v = 0;
+  CHECK_EQ_INT(idmap_count(map), 2);
+  CHECK(idmap_get(map, kept, &v) && v == 1);
+  CHECK(idmap_get(map, kept + 1, &v) && v == 2);
+  scheme__gc_collect_minor(gc);
+  CHECK(idmap_get(map, kept, &v) && v == 1);
+
+  scheme__gc_remove_weak_map(gc, &weak);
+  idmap_free(map);
+  SCHEME_GC_UNPROTECT(gc, kept);
+  scheme_gc_free(gc);
+}
+
+static void test_inhibit(void) {
+  scheme_gc *gc = scheme_gc_new();
+  scheme__gc_set_nursery_size(gc, 64 * 1024);
+  scheme_value list = scheme_empty_list();
+
+  /* Unprotected values stay where they are while collections wait. */
+  scheme__gc_inhibit(gc);
+  scheme__gc_inhibit(gc);
+  CHECK(make_list(gc, 20000, &list));
+  scheme_gc_collect(gc);
+  scheme__gc_allow(gc);
+  CHECK(is_list_intact(list, 20000));
+  CHECK_EQ_INT(scheme_gc_object_count(gc), 20000);
+  scheme__gc_allow(gc);
+  scheme_gc_collect(gc);
+  CHECK_EQ_INT(scheme_gc_object_count(gc), 0);
+  scheme_gc_free(gc);
+}
+
+static void test_stress(void) {
+  scheme_gc *gc = scheme_gc_new();
+  scheme__gc_set_stress(gc, 3);
+  scheme_value list = scheme_empty_list(), tree = scheme_empty_list();
+  SCHEME_GC_PROTECT(gc, list);
+  SCHEME_GC_PROTECT(gc, tree);
+  CHECK(make_list(gc, 1000, &list));
+  CHECK(make_deep_tree(gc, 1000, &tree));
+  CHECK(is_list_intact(list, 1000));
+  CHECK(is_deep_tree_intact(tree, 1000));
+  SCHEME_GC_UNPROTECT(gc, tree);
+  SCHEME_GC_UNPROTECT(gc, list);
+  scheme_gc_free(gc);
 }
 
 int main(void) {
@@ -479,12 +557,15 @@ int main(void) {
   test_cycles();
   test_shared_structure();
   test_deep_nesting();
-  test_mark_stack_overflow();
-  test_pool_blocks();
+  test_gray_overflow();
+  test_compaction();
   test_minor_collection();
   test_write_barrier();
   test_symbols_by_generation();
   test_nursery_adapts();
-  test_minor_mark_stack_overflow();
+  test_pinned_objects();
+  test_weak_map();
+  test_inhibit();
+  test_stress();
   return CHECK_DONE();
 }

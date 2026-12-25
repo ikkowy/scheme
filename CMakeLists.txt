@@ -11,8 +11,8 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 option(SCHEME_SANITIZE "Build with ASan and UBSan" OFF)
 if(SCHEME_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
-    # Small objects of their own, so that every use after free shows.
-    add_compile_definitions(SCHEME_GC_NO_POOLS)
+    # Fresh heap blocks after each collection reveal stale addresses.
+    add_compile_definitions(SCHEME_GC_FRESH_SPACES)
     add_link_options(-fsanitize=address,undefined)
 endif()
 

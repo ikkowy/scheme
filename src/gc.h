@@ -1,22 +1,26 @@
 /*
  * Garbage-collected heap.
  *
- * Objects are reclaimed by mark and sweep. Any allocation may trigger a
- * collection, which frees every object not reachable from a root. A C
- * variable that holds a value across an allocation must therefore be
- * registered as a root with SCHEME_GC_PROTECT.
+ * Any allocation may trigger a collection, which frees every object not
+ * reachable from a root and moves the others. A C variable that holds a
+ * value across an allocation must therefore be registered as a root with
+ * SCHEME_GC_PROTECT, and pointers into objects must be taken again.
  *
- * Objects never move. Those that survive a collection become old, and most
- * collections look at young objects only. Every store into a field of an
- * existing object must therefore be followed by scheme__gc_write_barrier(),
- * which the setters such as scheme_set_car() do themselves.
+ * Objects that survive collections become old, and most collections look
+ * at young objects only. Every store into a field of an existing object
+ * must therefore be followed by scheme__gc_write_barrier(), which the
+ * setters such as scheme_set_car() do themselves.
+ *
+ * See design/gc.md for the details.
  */
 
 #ifndef SCHEME_GC_H
 #define SCHEME_GC_H
 
+#include "idmap.h"
 #include "value.h"
 
+#include <assert.h>
 #include <stddef.h>
 
 typedef struct scheme_gc scheme_gc;
@@ -47,8 +51,22 @@ typedef struct scheme__gc_root {
 #define SCHEME_GC_UNPROTECT(gc, var)                                           \
   scheme__gc_pop_root((gc), &scheme__root_##var)
 
-void scheme__gc_push_root(scheme_gc *gc, scheme__gc_root *root);
-void scheme__gc_pop_root(scheme_gc *gc, scheme__gc_root *root);
+/* The start of struct scheme_gc, for the inline functions below. */
+typedef struct {
+  scheme__gc_root *roots;
+} scheme__gc_head;
+
+static inline void scheme__gc_push_root(scheme_gc *gc, scheme__gc_root *root) {
+  scheme__gc_head *head = (scheme__gc_head *)gc;
+  root->prev = head->roots;
+  head->roots = root;
+}
+
+static inline void scheme__gc_pop_root(scheme_gc *gc, scheme__gc_root *root) {
+  scheme__gc_head *head = (scheme__gc_head *)gc;
+  assert(head->roots == root);
+  head->roots = root->prev;
+}
 
 /** @return NULL if memory is exhausted. */
 scheme_gc *scheme_gc_new(void);
@@ -76,6 +94,13 @@ bool scheme__gc_check_barriers(scheme_gc *gc);
  */
 scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
                                    size_t size);
+
+/**
+ * Like scheme_gc_allocate(), but the object never moves, so C code may keep
+ * its address. It is born old and remembered.
+ */
+scheme__object *scheme__gc_allocate_pinned(scheme_gc *gc, scheme_type type,
+                                           size_t size);
 
 /**
  * Like scheme_gc_allocate(), but returns NULL instead of collecting, so the
@@ -110,8 +135,37 @@ scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc);
 size_t scheme_gc_object_count(const scheme_gc *gc);
 size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
 
-/** Limits the mark stack, to test collection when it overflows. */
-void scheme__gc_set_mark_stack_limit(scheme_gc *gc, size_t limit);
+/**
+ * Limits the stack of pinned objects a major collection has yet to scan,
+ * to test collection when it overflows.
+ */
+void scheme__gc_set_gray_limit(scheme_gc *gc, size_t limit);
+
+/** Collects every so many allocations, or never if 0. */
+void scheme__gc_set_stress(scheme_gc *gc, size_t every);
+
+/**
+ * Puts off collections until the matching scheme__gc_allow(), for code that
+ * keeps values where the collector cannot see them. Calls nest.
+ */
+void scheme__gc_inhibit(scheme_gc *gc);
+void scheme__gc_allow(scheme_gc *gc);
+
+typedef struct scheme__gc_weak_map {
+  idmap **map;
+  struct scheme__gc_weak_map *prev;
+  struct scheme__gc_weak_map *next;
+} scheme__gc_weak_map;
+
+/**
+ * Registers a map until scheme__gc_remove_weak_map(). Its keys are object
+ * addresses, each plus a number less than eight.
+ * After each collection the keys of moved objects are updated and those of
+ * dead ones dropped. The map does not keep its keys alive.
+ */
+void scheme__gc_add_weak_map(scheme_gc *gc, scheme__gc_weak_map *w,
+                             idmap **map);
+void scheme__gc_remove_weak_map(scheme_gc *gc, scheme__gc_weak_map *w);
 
 /**
  * Sets how much may be allocated between collections; tests make it small
@@ -121,8 +175,5 @@ void scheme__gc_set_nursery_size(scheme_gc *gc, size_t bytes);
 
 /** The size the nursery has grown or shrunk to. */
 size_t scheme__gc_nursery_size(const scheme_gc *gc);
-
-/** The memory of the blocks that hold small objects, used or free. */
-size_t scheme__gc_pool_bytes(const scheme_gc *gc);
 
 #endif

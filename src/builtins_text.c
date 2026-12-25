@@ -476,12 +476,20 @@ PRIMITIVE(p_utf8_to_string) {
                       &start, &end);
   if (s != SCHEME_OK)
     return s;
+  size_t len = end - start;
   const uint8_t *bytes = scheme__bytevector_of(args[0])->bytes + start;
-  if (!unicode_is_valid_utf8(bytes, end - start))
+  if (!unicode_is_valid_utf8(bytes, len))
     return scheme__vm_fail(vm, SCHEME_ERROR_OUT_OF_RANGE, "invalid UTF-8");
-  /* The bytevector stays put while the string is allocated. */
-  return out_of_memory_unless(
-      scheme_make_string_utf8(scheme__vm_gc(vm), bytes, end - start, result));
+  /* A copy, since the bytevector may move while the string is allocated. */
+  uint8_t *text = malloc(len > 0 ? len : 1);
+  if (text == NULL)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  if (len > 0)
+    memcpy(text, bytes, len);
+  s = out_of_memory_unless(
+      scheme_make_string_utf8(scheme__vm_gc(vm), text, len, result));
+  free(text);
+  return s;
 }
 
 #define ANY SCHEME_ANY_ARGS

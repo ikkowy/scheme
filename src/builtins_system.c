@@ -26,18 +26,28 @@ static scheme_status out_of_memory_unless(bool ok) {
 /* A fresh list, so that changing it leaves the command line alone. */
 PRIMITIVE(p_command_line) {
   scheme_gc *gc = scheme__vm_gc(vm);
-  scheme_value line = scheme__vm_get(vm, SCHEME__VM_COMMAND_LINE);
-  size_t n = 0;
-  for (scheme_value l = line; scheme_is_pair(l); l = scheme_cdr(l))
-    n++;
-  scheme_value *items = malloc((n > 0 ? n : 1) * sizeof(*items));
-  if (items == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
-  size_t k = 0;
-  for (scheme_value l = line; scheme_is_pair(l); l = scheme_cdr(l))
-    items[k++] = scheme_car(l);
-  bool ok = scheme__list_from(gc, items, n, result);
-  free(items);
+  scheme_value l = scheme__vm_get(vm, SCHEME__VM_COMMAND_LINE);
+  scheme_value head = scheme_empty_list(), last = scheme_false();
+  SCHEME_GC_PROTECT(gc, l);
+  SCHEME_GC_PROTECT(gc, head);
+  SCHEME_GC_PROTECT(gc, last);
+  bool ok = true;
+  for (; scheme_is_pair(l); l = scheme_cdr(l)) {
+    scheme_value pair;
+    ok = scheme_make_pair(gc, scheme_car(l), scheme_empty_list(), &pair);
+    if (!ok)
+      break;
+    if (scheme_is_empty_list(head))
+      head = pair;
+    else
+      scheme_set_cdr(gc, last, pair);
+    last = pair;
+  }
+  SCHEME_GC_UNPROTECT(gc, last);
+  SCHEME_GC_UNPROTECT(gc, head);
+  SCHEME_GC_UNPROTECT(gc, l);
+  if (ok)
+    *result = head;
   return out_of_memory_unless(ok);
 }
 

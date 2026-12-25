@@ -42,8 +42,13 @@ typedef struct {
   scheme_lexer_error lexer_error;
 } scheme_read_error;
 
-/** Returns NULL on allocation failure. */
-scheme_source_map *scheme_source_map_new(void);
+/**
+ * The map follows the data as the collector moves them, so it must be freed
+ * before gc.
+ *
+ * @return NULL on allocation failure.
+ */
+scheme_source_map *scheme_source_map_new(scheme_gc *gc);
 
 /** Accepts NULL. */
 void scheme_source_map_free(scheme_source_map *map);

@@ -263,12 +263,14 @@ PRIMITIVE(p_make_list) {
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value fill = argc > 1 ? args[1] : scheme_unspecified();
   scheme_value list = scheme_empty_list();
+  SCHEME_GC_PROTECT(gc, fill);
   SCHEME_GC_PROTECT(gc, list);
   for (size_t k = 0; k < n && s == SCHEME_OK; k++) {
     if (!scheme_make_pair(gc, fill, list, &list))
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
   SCHEME_GC_UNPROTECT(gc, list);
+  SCHEME_GC_UNPROTECT(gc, fill);
   *result = list;
   return s;
 }
@@ -294,6 +296,7 @@ static scheme_status copy_list(scheme_gc *gc, scheme_value list,
   SCHEME_GC_PROTECT(gc, list);
   SCHEME_GC_PROTECT(gc, tail);
   SCHEME_GC_PROTECT(gc, head);
+  SCHEME_GC_PROTECT(gc, last);
   scheme_status s = SCHEME_OK;
   for (; scheme_is_pair(list); list = scheme_cdr(list)) {
     scheme_value pair;
@@ -315,6 +318,7 @@ static scheme_status copy_list(scheme_gc *gc, scheme_value list,
       scheme_set_cdr(gc, last, end);
     *out = head;
   }
+  SCHEME_GC_UNPROTECT(gc, last);
   SCHEME_GC_UNPROTECT(gc, head);
   SCHEME_GC_UNPROTECT(gc, tail);
   SCHEME_GC_UNPROTECT(gc, list);
@@ -348,15 +352,17 @@ PRIMITIVE(p_reverse) {
   if (!scheme__list_length(args[0], &n))
     return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
   scheme_gc *gc = scheme__vm_gc(vm);
-  scheme_value acc = scheme_empty_list();
+  scheme_value acc = scheme_empty_list(), l = args[0];
   SCHEME_GC_PROTECT(gc, acc);
+  SCHEME_GC_PROTECT(gc, l);
   scheme_status s = SCHEME_OK;
-  for (scheme_value l = args[0]; scheme_is_pair(l); l = scheme_cdr(l)) {
+  for (; scheme_is_pair(l); l = scheme_cdr(l)) {
     if (!scheme_make_pair(gc, scheme_car(l), acc, &acc)) {
       s = SCHEME_ERROR_OUT_OF_MEMORY;
       break;
     }
   }
+  SCHEME_GC_UNPROTECT(gc, l);
   SCHEME_GC_UNPROTECT(gc, acc);
   *result = acc;
   return s;
