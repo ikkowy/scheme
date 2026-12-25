@@ -326,6 +326,9 @@ PRIMITIVE(p_set_current_error_port) {
 
 /* The file name at args[0] as a C string; *out is malloc'd. */
 static scheme_status path_of(scheme_vm *vm, scheme_value *args, char **out) {
+  if (!(scheme__gc_capabilities(scheme__vm_gc(vm)) & SCHEME__CAPABILITY_FILES))
+    return scheme__vm_fail(vm, SCHEME_ERROR_RESTRICTION,
+                           "file access is not permitted");
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s != SCHEME_OK)
     return s;

@@ -16,6 +16,15 @@
 typedef struct bigint bigint;
 
 /** Creates a bigint with the value 0. @return NULL if memory is exhausted. */
+/**
+ * Limits the results of arithmetic on the calling thread to bits bits; an
+ * operation whose result could be larger fails as if memory were exhausted.
+ * SIZE_MAX means no limit, the default.
+ *
+ * @return the previous limit.
+ */
+size_t bigint_set_max_bits(size_t bits);
+
 bigint *bigint_new(void);
 
 /** Accepts NULL. */

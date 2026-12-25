@@ -1,0 +1,460 @@
+#include "check.h"
+#include "scheme.h"
+
+#include <stdlib.h>
+#include <threads.h>
+
+/* Output collected by write_output. */
+typedef struct {
+  char text[4096];
+  size_t len;
+} output;
+
+static bool write_output(void *data, scheme_stream stream, const char *text,
+                         size_t len) {
+  (void)stream;
+  output *out = data;
+  if (len > sizeof(out->text) - 1 - out->len)
+    len = sizeof(out->text) - 1 - out->len;
+  memcpy(out->text + out->len, text, len);
+  out->len += len;
+  out->text[out->len] = '\0';
+  return true;
+}
+
+/* Evaluates text and checks the result and the text that comes back. */
+#define CHECK_EVAL(instance, program, result, expected)                        \
+  do {                                                                         \
+    char *check_text_;                                                         \
+    CHECK_EQ_INT(scheme_instance_eval((instance), (program), strlen(program),  \
+                                      &check_text_),                           \
+                 (result));                                                    \
+    CHECK(check_text_ != NULL);                                                \
+    if (check_text_ != NULL)                                                   \
+      CHECK_EQ_BYTES(check_text_, strlen(check_text_), (expected));            \
+    free(check_text_);                                                         \
+  } while (0)
+
+/* Like CHECK_EVAL, but only for the text to contain expected. */
+#define CHECK_EVAL_HAS(instance, program, result, expected)                    \
+  do {                                                                         \
+    char *check_text_;                                                         \
+    CHECK_EQ_INT(scheme_instance_eval((instance), (program), strlen(program),  \
+                                      &check_text_),                           \
+                 (result));                                                    \
+    CHECK(check_text_ != NULL && strstr(check_text_, (expected)) != NULL);     \
+    if (check_text_ != NULL && strstr(check_text_, (expected)) == NULL)        \
+      fprintf(stderr, "  got: %s\n", check_text_);                             \
+    free(check_text_);                                                         \
+  } while (0)
+
+static void test_basics(void) {
+  scheme_instance *a = scheme_instance_new(NULL);
+  CHECK(a != NULL);
+  CHECK_EVAL(a, "(+ 1 2)", SCHEME_RESULT_OK, "3\n");
+  CHECK_EVAL(a, "(define x 5) (* x x)", SCHEME_RESULT_OK, "25\n");
+  CHECK_EVAL(a, "x", SCHEME_RESULT_OK, "5\n");
+  CHECK_EVAL(a, "(values 1 \"two\")", SCHEME_RESULT_OK, "1\n\"two\"\n");
+  CHECK_EVAL(a, "(if #f #f)", SCHEME_RESULT_OK, "");
+  CHECK_EVAL(a, "", SCHEME_RESULT_OK, "");
+  CHECK_EVAL(a, "(car 1)", SCHEME_RESULT_ERROR,
+             "1:1: error: car: wrong type of argument 1");
+  CHECK_EVAL(a, "(raise 'oops)", SCHEME_RESULT_ERROR,
+             "uncaught exception: oops");
+  CHECK_EVAL_HAS(a, "(if)", SCHEME_RESULT_ERROR, "syntax error");
+  CHECK_EVAL(a, "(+ 1", SCHEME_RESULT_ERROR, "1:1: unexpected end of input");
+  /* The forms before the failing one stay in effect. */
+  CHECK_EVAL(a, "(define y 1) (car '()) (define y 2)", SCHEME_RESULT_ERROR,
+             "1:14: error: car: wrong type of argument ()");
+  CHECK_EVAL(a, "y", SCHEME_RESULT_OK, "1\n");
+  /* A result without text_out. */
+  CHECK_EQ_INT(scheme_instance_eval(a, "(car 1)", 7, NULL),
+               SCHEME_RESULT_ERROR);
+
+  /* Instances share nothing. */
+  scheme_instance *b = scheme_instance_new(NULL);
+  CHECK(b != NULL);
+  CHECK_EVAL_HAS(b, "x", SCHEME_RESULT_ERROR, "unbound variable");
+  CHECK_EVAL(b, "(define (car x) 'mine) (car '(1))", SCHEME_RESULT_OK,
+             "mine\n");
+  CHECK_EVAL(a, "(car '(1))", SCHEME_RESULT_OK, "1\n");
+  scheme_instance_free(b);
+  scheme_instance_free(a);
+  scheme_instance_free(NULL);
+}
+
+static void test_output(void) {
+  output out = {"", 0};
+  scheme_config config = {0};
+  config.write = write_output;
+  config.data = &out;
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK_EVAL(a, "(display \"hello\") (newline) (write 'x (current-error-port))",
+             SCHEME_RESULT_OK, "");
+  CHECK_EQ_BYTES(out.text, out.len, "hello\nx");
+  CHECK_EVAL(a, "(read-char)", SCHEME_RESULT_OK, "#<eof>\n");
+  scheme_instance_free(a);
+
+  /* Output beyond the limit fails, and the program sees an error. */
+  out.len = 0;
+  config.output_limit = 100;
+  a = scheme_instance_new(&config);
+  CHECK_EVAL_HAS(a,
+                 "(let loop ((k 0)) (write-string \"0123456789\") "
+                 "(flush-output-port) (loop (+ k 1)))",
+                 SCHEME_RESULT_ERROR, "error");
+  CHECK_EQ_INT(out.len, 100);
+  /* The limit is per evaluation. */
+  CHECK_EVAL(a, "(display 1) (flush-output-port)", SCHEME_RESULT_OK, "");
+  CHECK_EQ_INT(out.len, 101);
+  scheme_instance_free(a);
+}
+
+static void test_capabilities(void) {
+  scheme_instance *a = scheme_instance_new(NULL);
+  CHECK_EVAL_HAS(a, "(open-input-file \"/etc/passwd\")", SCHEME_RESULT_ERROR,
+                 "file access is not permitted");
+  CHECK_EVAL_HAS(a, "(file-exists? \"/etc/passwd\")", SCHEME_RESULT_ERROR,
+                 "file access is not permitted");
+  CHECK_EVAL_HAS(a, "(delete-file \"/tmp/nothing\")", SCHEME_RESULT_ERROR,
+                 "file access is not permitted");
+  CHECK_EVAL_HAS(a, "(with-output-to-file \"/tmp/x\" (lambda () 1))",
+                 SCHEME_RESULT_ERROR, "file access is not permitted");
+  CHECK_EVAL_HAS(a, "(load \"/etc/passwd\")", SCHEME_RESULT_ERROR,
+                 "file access is not permitted");
+  CHECK_EVAL_HAS(a, "(include \"/etc/passwd\")", SCHEME_RESULT_ERROR,
+                 "file access is not permitted");
+  CHECK_EVAL_HAS(a, "(import (some library))", SCHEME_RESULT_ERROR,
+                 "library not found");
+  CHECK_EVAL_HAS(a, "(get-environment-variable \"HOME\")", SCHEME_RESULT_ERROR,
+                 "access to the environment is not permitted");
+  CHECK_EVAL_HAS(a, "(get-environment-variables)", SCHEME_RESULT_ERROR,
+                 "access to the environment is not permitted");
+  CHECK_EVAL_HAS(a, "(command-line)", SCHEME_RESULT_ERROR,
+                 "the command line is not permitted");
+  CHECK_EVAL_HAS(a, "(exit 3)", SCHEME_RESULT_ERROR, "exit is not permitted");
+  CHECK_EVAL_HAS(a, "(emergency-exit)", SCHEME_RESULT_ERROR,
+                 "exit is not permitted");
+  CHECK_EVAL_HAS(a, "(current-second)", SCHEME_RESULT_ERROR,
+                 "the clock is not permitted");
+  CHECK_EVAL_HAS(a, "(current-jiffy)", SCHEME_RESULT_ERROR,
+                 "the clock is not permitted");
+  /* The program can handle the refusal. */
+  CHECK_EVAL(a, "(guard (e (#t 'refused)) (open-input-file \"/etc/passwd\"))",
+             SCHEME_RESULT_OK, "refused\n");
+  /* The standard libraries can be imported, but their procedures refuse. */
+  CHECK_EVAL_HAS(a, "(import (scheme time)) (current-second)",
+                 SCHEME_RESULT_ERROR, "the clock is not permitted");
+  scheme_instance_free(a);
+
+  scheme_config config = {0};
+  config.capabilities = SCHEME_ALLOW_PROCESS | SCHEME_ALLOW_TIME;
+  a = scheme_instance_new(&config);
+  CHECK_EVAL(a, "(real? (current-second))", SCHEME_RESULT_OK, "#t\n");
+  CHECK_EVAL(a, "(command-line)", SCHEME_RESULT_OK, "()\n");
+  CHECK_EVAL(a, "(exit 3)", SCHEME_RESULT_EXIT, "exit");
+  CHECK_EQ_INT(scheme_instance_exit_code(a), 3);
+  CHECK_EVAL_HAS(a, "(open-input-file \"/etc/passwd\")", SCHEME_RESULT_ERROR,
+                 "file access is not permitted");
+  scheme_instance_free(a);
+}
+
+static void test_memory_limit(void) {
+  scheme_config config = {0};
+  config.memory_limit = 1;
+  CHECK(scheme_instance_new(&config) == NULL);
+
+  config.memory_limit = 16 << 20;
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK(a != NULL);
+  static const char *const hogs[] = {
+      "(let loop ((l '())) (loop (cons l l)))",
+      "(make-vector 100000000 0)",
+      "(make-string 100000000)",
+      "(make-bytevector 100000000)",
+      "(let loop ((s \"x\")) (loop (string-append s s)))",
+      "(let loop ((v (vector))) (loop (vector v v v v v v v v)))",
+      "(let ((p (open-output-string)))"
+      "  (let loop () (write-string \"0123456789abcdef\" p) (loop)))",
+      "(let ((p (open-output-bytevector)))"
+      "  (let loop () (write-u8 1 p) (loop)))",
+      "(let loop ((l '())) (loop (cons (list->string (make-list 1000 #\\a)) "
+      "l)))",
+      "(define (deep n) (+ 1 (deep n))) (deep 1)",
+      "(define t (make-list 1000000 1)) (let loop ((l t)) (loop (append l "
+      "l)))",
+  };
+  for (size_t k = 0; k < sizeof(hogs) / sizeof(*hogs); k++) {
+    CHECK_EVAL(a, hogs[k], SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+    /* The instance goes on. */
+    CHECK_EVAL(a, "(length (make-list 1000 0))", SCHEME_RESULT_OK, "1000\n");
+  }
+  /* Even a handler cannot keep the program going. */
+  CHECK_EVAL(a, "(guard (e (#t 'caught)) (make-vector 100000000 0))",
+             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+  scheme_instance_free(a);
+}
+
+static void test_step_limit(void) {
+  scheme_config config = {0};
+  config.step_limit = 100000;
+  scheme_instance *a = scheme_instance_new(&config);
+  static const char *const loops[] = {
+      "(let loop () (loop))",
+      "(define (f) (f)) (f)",
+      "(define (g) (+ 1 (g))) (g)",
+      "(do () (#f))",
+      "(guard (e (#t (let loop () (loop)))) (raise 1))",
+      "(let ((k #f)) (call/cc (lambda (c) (set! k c))) (k 1))",
+      "(define (h . x) (apply h x)) (h)",
+      "(let loop () (dynamic-wind (lambda () #f) loop (lambda () #f)))",
+      "(for-each (lambda (x) x) (let ((l (list 1))) (set-cdr! l l) l))",
+  };
+  for (size_t k = 0; k < sizeof(loops) / sizeof(*loops); k++) {
+    char *text;
+    scheme_result r =
+        scheme_instance_eval(a, loops[k], strlen(loops[k]), &text);
+    /* Some loops use up the stack first. */
+    CHECK(r == SCHEME_RESULT_STEP_LIMIT || r == SCHEME_RESULT_ERROR);
+    if (r == SCHEME_RESULT_STEP_LIMIT)
+      CHECK_EQ_BYTES(text, strlen(text), "step limit reached");
+    free(text);
+  }
+  CHECK_EVAL(a, "(let loop () (loop))", SCHEME_RESULT_STEP_LIMIT,
+             "step limit reached");
+  /* The limit is per evaluation, and the handler cannot catch it. */
+  CHECK_EVAL(a, "(guard (e (#t 'caught)) (let loop () (loop)))",
+             SCHEME_RESULT_STEP_LIMIT, "step limit reached");
+  CHECK_EVAL(a, "(let loop ((k 0)) (if (< k 1000) (loop (+ k 1)) k))",
+             SCHEME_RESULT_OK, "1000\n");
+  scheme_instance_free(a);
+}
+
+static void test_time_limit(void) {
+  scheme_config config = {0};
+  config.time_limit = 0.2;
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK_EVAL(a, "(let loop () (loop))", SCHEME_RESULT_TIMEOUT,
+             "time limit reached");
+  CHECK_EVAL(a, "(+ 1 2)", SCHEME_RESULT_OK, "3\n");
+  scheme_instance_free(a);
+}
+
+static int interrupt_later(void *arg) {
+  thrd_sleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+  scheme_instance_interrupt(arg);
+  return 0;
+}
+
+static void test_interrupt(void) {
+  scheme_instance *a = scheme_instance_new(NULL);
+  thrd_t t;
+  CHECK_EQ_INT(thrd_create(&t, interrupt_later, a), thrd_success);
+  CHECK_EVAL(a, "(let loop ((k 0)) (loop (+ k 1)))", SCHEME_RESULT_INTERRUPTED,
+             "interrupted");
+  thrd_join(t, NULL);
+  CHECK_EVAL(a, "(+ 1 2)", SCHEME_RESULT_OK, "3\n");
+  scheme_instance_free(a);
+}
+
+static void test_limits(void) {
+  scheme_config config = {0};
+  config.number_bits = 1000;
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK_EVAL(a, "(exact->inexact (expt 2 999))", SCHEME_RESULT_OK,
+             "5.357543035931337e300\n");
+  CHECK_EVAL(a, "(expt 2 100000)", SCHEME_RESULT_OUT_OF_MEMORY,
+             "out of memory");
+  CHECK_EVAL(a, "(let loop ((n 2)) (loop (* n n)))",
+             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+  CHECK_EVAL(a, "(* (expt 2 600) (expt 2 600))", SCHEME_RESULT_OUT_OF_MEMORY,
+             "out of memory");
+  CHECK_EVAL(a, "(string-length (number->string (expt 7 300)))",
+             SCHEME_RESULT_OK, "254\n");
+  CHECK_EVAL(a, "(string->number (make-string 400 #\\9))",
+             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+  scheme_instance_free(a);
+
+  config = (scheme_config){0};
+  config.stack_limit = 10000;
+  a = scheme_instance_new(&config);
+  CHECK_EVAL_HAS(a, "(define (f n) (+ 1 (f n))) (f 1)", SCHEME_RESULT_ERROR,
+                 "error");
+  CHECK_EVAL(a, "(+ 1 2)", SCHEME_RESULT_OK, "3\n");
+  scheme_instance_free(a);
+}
+
+/* Procedures that terminate on circular data. */
+static void test_circular(void) {
+  scheme_config config = {0};
+  config.step_limit = 1000000;
+  config.memory_limit = 32 << 20;
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK_EVAL(a,
+             "(define c (list 1 2 3)) (set-cdr! (cddr c) c)"
+             "(define v (vector 1 2)) (vector-set! v 0 v)",
+             SCHEME_RESULT_OK, "");
+  static const char *const uses[] = {
+      "(length c)",
+      "(list-copy c)",
+      "(append c '(1))",
+      "(reverse c)",
+      "(list->vector c)",
+      "(list->string c)",
+      "(apply + c)",
+      "(map + c)",
+      "(memq 'x c)",
+      "(assq 'x c)",
+      "(member 'x c)",
+      "(assoc 'x c)",
+      "(list? c)",
+      "(equal? c c)",
+      "(equal? c (cdddr c))",
+      "(equal? v v)",
+      "(list-ref c 1000000000000)",
+      "(list-tail c 1000000000000)",
+      "(write c)",
+      "(display v)",
+      "(string-append)",
+      "(vector->list v)",
+      "(eval c (interaction-environment))",
+      "(for-each - c)",
+      "(vector-map + v)",
+      "(string-for-each - \"ab\" \"c\")",
+  };
+  for (size_t k = 0; k < sizeof(uses) / sizeof(*uses); k++) {
+    char *text;
+    scheme_result r = scheme_instance_eval(a, uses[k], strlen(uses[k]), &text);
+    CHECK(r != SCHEME_RESULT_OUT_OF_MEMORY);
+    free(text);
+  }
+  CHECK_EVAL(a, "(car (list-tail c 1000000000001))", SCHEME_RESULT_OK, "3\n");
+  CHECK_EVAL(a, "(list-ref c 1000000000002)", SCHEME_RESULT_OK, "1\n");
+  CHECK_EVAL(a, "(equal? c (cdddr c))", SCHEME_RESULT_OK, "#t\n");
+  scheme_instance_free(a);
+}
+
+static bool host_add(scheme_call *call, void *data) {
+  int64_t sum = *(int64_t *)data;
+  for (size_t k = 0; k < scheme_call_arg_count(call); k++) {
+    int64_t n;
+    if (!scheme_call_arg_integer(call, k, &n)) {
+      scheme_call_fail(call, "expected integers");
+      return false;
+    }
+    sum += n;
+  }
+  return scheme_call_return_integer(call, sum);
+}
+
+static bool host_greet(scheme_call *call, void *data) {
+  (void)data;
+  size_t len;
+  const char *name = scheme_call_arg_string(call, 0, &len);
+  if (name == NULL)
+    return false;
+  char text[100];
+  int n = snprintf(text, sizeof(text), "hello, %s", name);
+  return scheme_call_return_string(call, text, (size_t)n);
+}
+
+static bool host_inspect(scheme_call *call, void *data) {
+  (void)data;
+  bool b;
+  double d;
+  scheme_kind kind = scheme_call_arg_kind(call, 0);
+  if (kind == SCHEME_KIND_BOOLEAN && scheme_call_arg_boolean(call, 0, &b))
+    scheme_call_return_boolean(call, !b);
+  else if (kind == SCHEME_KIND_REAL && scheme_call_arg_real(call, 0, &d))
+    return scheme_call_return_real(call, d * 2);
+  else if (kind != SCHEME_KIND_OTHER)
+    return scheme_call_return_integer(call, (int64_t)kind);
+  return true;
+}
+
+static bool host_reenter(scheme_call *call, void *data) {
+  char *text;
+  scheme_result r = scheme_instance_eval(data, "1", 1, &text);
+  free(text);
+  scheme_call_return_boolean(call, r == SCHEME_RESULT_ERROR);
+  return true;
+}
+
+static void test_host_procedures(void) {
+  scheme_instance *a = scheme_instance_new(NULL);
+  int64_t base = 100;
+  CHECK(scheme_instance_define(a, "add", 0, SIZE_MAX, host_add, &base));
+  CHECK(scheme_instance_define(a, "greet", 1, 1, host_greet, NULL));
+  CHECK(scheme_instance_define(a, "inspect", 1, 1, host_inspect, NULL));
+  CHECK(scheme_instance_define(a, "reenter", 0, 0, host_reenter, a));
+  CHECK(!scheme_instance_define(a, "bad", 2, 1, host_add, NULL));
+  CHECK_EVAL(a, "(add 1 2 3)", SCHEME_RESULT_OK, "106\n");
+  CHECK_EVAL(a, "(add (expt 2 61) (expt 2 61))", SCHEME_RESULT_OK,
+             "4611686018427388004\n");
+  CHECK_EVAL(a, "(add 1 'x)", SCHEME_RESULT_ERROR,
+             "1:1: error: add: expected integers 1 x");
+  CHECK_EVAL(a, "(add (expt 2 64))", SCHEME_RESULT_ERROR,
+             "1:1: error: add: expected integers 18446744073709551616");
+  CHECK_EVAL(a, "(greet \"world\")", SCHEME_RESULT_OK, "\"hello, world\"\n");
+  CHECK_EVAL(a, "(greet 1)", SCHEME_RESULT_ERROR,
+             "1:1: error: greet: host procedure failed 1");
+  CHECK_EVAL_HAS(a, "(greet)", SCHEME_RESULT_ERROR, "expected 1 argument");
+  CHECK_EVAL(a, "(inspect #f)", SCHEME_RESULT_OK, "#t\n");
+  CHECK_EVAL(a, "(inspect 1.5)", SCHEME_RESULT_OK, "3.0\n");
+  CHECK_EVAL(a, "(inspect 1/2)", SCHEME_RESULT_OK, "1.0\n");
+  CHECK_EVAL(a, "(inspect 7)", SCHEME_RESULT_OK, "2\n");
+  CHECK_EVAL(a, "(inspect \"s\")", SCHEME_RESULT_OK, "4\n");
+  CHECK_EVAL(a, "(inspect 'x)", SCHEME_RESULT_OK, "");
+  CHECK_EVAL(a, "(map greet '(\"a\" \"b\"))", SCHEME_RESULT_OK,
+             "(\"hello, a\" \"hello, b\")\n");
+  CHECK_EVAL(a, "(reenter)", SCHEME_RESULT_OK, "#t\n");
+  scheme_instance_free(a);
+}
+
+static int run_instance(void *arg) {
+  int *result = arg;
+  scheme_config config = {0};
+  config.memory_limit = 64 << 20;
+  scheme_instance *a = scheme_instance_new(&config);
+  if (a == NULL)
+    return 0;
+  char *text;
+  const char *program =
+      "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))"
+      "(fib 22)";
+  if (scheme_instance_eval(a, program, strlen(program), &text) ==
+          SCHEME_RESULT_OK &&
+      strcmp(text, "17711\n") == 0)
+    *result = 1;
+  free(text);
+  scheme_instance_free(a);
+  return 0;
+}
+
+static void test_threads(void) {
+  enum { THREADS = 4 };
+  thrd_t threads[THREADS];
+  int results[THREADS] = {0};
+  for (int k = 0; k < THREADS; k++)
+    CHECK_EQ_INT(thrd_create(&threads[k], run_instance, &results[k]),
+                 thrd_success);
+  for (int k = 0; k < THREADS; k++) {
+    thrd_join(threads[k], NULL);
+    CHECK_EQ_INT(results[k], 1);
+  }
+}
+
+int main(void) {
+  test_basics();
+  test_output();
+  test_capabilities();
+  test_memory_limit();
+  test_step_limit();
+  test_time_limit();
+  test_interrupt();
+  test_limits();
+  test_circular();
+  test_host_procedures();
+  test_threads();
+  return CHECK_DONE();
+}

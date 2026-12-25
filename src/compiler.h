@@ -26,10 +26,10 @@ typedef struct {
 } scheme_syntax_error;
 
 /**
- * Whether the compiler optimizes, true by default; tests turn it off to
- * compare.
+ * Whether the compiler optimizes on the calling thread, true by default;
+ * tests turn it off to compare.
  */
-extern bool scheme__compiler_optimizes;
+extern _Thread_local bool scheme__compiler_optimizes;
 
 /**
  * Compiles a top-level form into a procedure without parameters that

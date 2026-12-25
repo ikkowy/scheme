@@ -13,6 +13,27 @@ cmake --build build
 ./build/scheme program.scm    # run a program; without a file, start a REPL
 ```
 
+## Embedding
+
+`include/scheme.h` runs programs in isolated instances from C, linked against
+the `scheme_core` library. A configuration of zeros grants no access to files,
+the process or the clocks; the host may grant these, define procedures in C,
+and limit memory, steps, time, stack, number size and output:
+
+```c
+scheme_config config = {.memory_limit = 64 << 20, .time_limit = 1.0,
+                        .number_bits = 65536};
+scheme_instance *instance = scheme_instance_new(&config);
+char *text;
+if (scheme_instance_eval(instance, "(+ 1 2)", 7, &text) == SCHEME_RESULT_OK)
+  fputs(text, stdout);    /* prints 3 */
+free(text);
+scheme_instance_free(instance);
+```
+
+For untrusted programs, a process of its own with restricted system calls,
+such as seccomp, adds a second line of defense.
+
 ## Testing
 
 ```sh
@@ -28,7 +49,7 @@ and `-DSCHEME_FUZZ=ON`.
 The code follows the LLVM style of clang-format, as set in `.clang-format`:
 
 ```sh
-clang-format -i src/*.c src/*.h tests/*.c tests/*.h fuzz/*.c
+clang-format -i include/*.h src/*.c src/*.h tests/*.c tests/*.h fuzz/*.c
 ```
 
 ## Libraries

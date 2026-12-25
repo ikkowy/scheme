@@ -68,6 +68,12 @@ static const char *status_name(scheme_status s) {
     return "syntax";
   case SCHEME_ERROR_UNCAUGHT:
     return "uncaught";
+  case SCHEME_ERROR_STEP_LIMIT:
+    return "step limit";
+  case SCHEME_ERROR_TIMEOUT:
+    return "timeout";
+  case SCHEME_ERROR_INTERRUPTED:
+    return "interrupted";
   case SCHEME_EXIT:
     return "exit";
   }

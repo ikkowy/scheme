@@ -79,7 +79,7 @@ struct scheme_vm {
   char message[256];
   bool running;
   bool exiting; /* the stop is an exit */
-  size_t fuel;  /* closure entries and iterations left; SIZE_MAX: no limit */
+  scheme__budget *budget;
 };
 
 static const scheme_lexer_position NO_POSITION = {0, 0};
@@ -112,9 +112,15 @@ static ensure_result ensure(scheme_vm *vm, size_t needed) {
   size_t cap = vm->stack_cap;
   while (cap < needed)
     cap = cap <= limit / 2 ? cap * 2 : limit;
-  scheme_value *stack = realloc(STACK, cap * sizeof(*stack));
-  if (stack == NULL)
+  /* The stack counts toward the heap; collecting here would move objects. */
+  size_t more = (cap - vm->stack_cap) * sizeof(scheme_value);
+  if (!scheme__gc_try_account(vm->gc, more))
     return ENSURE_NO_MEMORY;
+  scheme_value *stack = realloc(STACK, cap * sizeof(*stack));
+  if (stack == NULL) {
+    scheme__gc_release(vm->gc, NULL, more);
+    return ENSURE_NO_MEMORY;
+  }
   STACK = stack;
   vm->stack_cap = cap;
   return ENSURE_OK;
@@ -269,11 +275,9 @@ static scheme_status enter_closure(scheme_vm *vm, size_t base, size_t argc) {
   if (argc < code->params || (!code->rest && argc > code->params))
     return arity_error(vm, base, argc, code->params,
                        code->rest ? SCHEME_ANY_ARGS : code->params);
-  if (vm->fuel != SIZE_MAX) {
-    if (vm->fuel == 0)
-      return SCHEME_ERROR_RESTRICTION;
-    vm->fuel--;
-  }
+  scheme_status s = scheme__budget_step(vm->budget);
+  if (s != SCHEME_OK)
+    return s;
 
   ensure_result r;
   if (code->rest) {
@@ -332,6 +336,12 @@ static const char *status_text(scheme_status s) {
     return "syntax error";
   case SCHEME_ERROR_UNCAUGHT:
     return "uncaught exception";
+  case SCHEME_ERROR_STEP_LIMIT:
+    return "step limit reached";
+  case SCHEME_ERROR_TIMEOUT:
+    return "time limit reached";
+  case SCHEME_ERROR_INTERRUPTED:
+    return "interrupted";
   case SCHEME_EXIT:
     return "exit";
   }
@@ -341,7 +351,7 @@ static const char *status_text(scheme_status s) {
 /* Raises the failure of the primitive at base as an error. */
 static scheme_status primitive_failed(scheme_vm *vm, size_t base, size_t argc,
                                       scheme_status status) {
-  if (status == SCHEME_ERROR_OUT_OF_MEMORY)
+  if (scheme__is_fatal(status))
     return status;
   const char *name = scheme__primitive_of(STACK[base])->name;
   const char *text = vm->message[0] != '\0' ? vm->message : status_text(status);
@@ -399,6 +409,9 @@ static scheme_status call(scheme_vm *vm, size_t base) {
       return SCHEME_OK;
     }
     case SCHEME_TYPE_CONTINUATION: {
+      scheme_status s = scheme__budget_step(vm->budget);
+      if (s != SCHEME_OK)
+        return s;
       /* The prelude unwinds the dynamic extent before resuming. */
       if (!scheme_is_procedure(vm->regs[REG_INVOKE]))
         return raise_with(vm, "continuations are not available", proc);
@@ -656,13 +669,9 @@ static const scheme__code *simple_entry(const scheme_vm *vm, size_t base,
     return NULL;
   const scheme__code *code = scheme__code_of(scheme__closure_of(proc)->code);
   size_t need = frame_need(code, base);
-  /*
-   * After an overflow, enter_closure() tells when the reserve is free; it
-   * also counts the fuel.
-   */
+  /* After an overflow, enter_closure() tells when the reserve is free. */
   return argc == code->params && !code->rest && need <= vm->stack_cap &&
-                 need <= vm->stack_limit && !vm->in_reserve &&
-                 vm->fuel == SIZE_MAX
+                 need <= vm->stack_limit && !vm->in_reserve
              ? code
              : NULL;
 }
@@ -710,6 +719,14 @@ static const scheme__code *simple_entry(const scheme_vm *vm, size_t base,
     vm->regs[REG_CLOSURE] = stack[fp];                                         \
     pc = 0;                                                                    \
   } while (0)
+/* Takes a step of the budget, which may end the run. */
+#define STEP()                                                                 \
+  do {                                                                         \
+    if (budget->ticks != 0)                                                    \
+      budget->ticks--;                                                         \
+    else                                                                       \
+      OUTCALL(scheme__budget_check(budget));                                   \
+  } while (0)
 /* Calls out with the registers saved, and goes on in the frame left. */
 #define OUTCALL(expr)                                                          \
   do {                                                                         \
@@ -730,6 +747,7 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
   const scheme_value *consts;
   scheme_value *stack;
   size_t pc, fp, sp, insn = vm->insn;
+  scheme__budget *budget = vm->budget;
   LOAD();
   for (;;) {
     uint32_t word = code->code[pc];
@@ -772,13 +790,7 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
       break;
     case SCHEME__OP_ITERATE:
     case SCHEME__OP_LOOP:
-      if (vm->fuel != SIZE_MAX) {
-        if (vm->fuel == 0) {
-          SAVE();
-          return SCHEME_ERROR_RESTRICTION;
-        }
-        vm->fuel--;
-      }
+      STEP();
       if (op == SCHEME__OP_LOOP)
         pc = a;
       break;
@@ -867,19 +879,19 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
       size_t base = sp - a - 1;
       stack[base - 1] = scheme_make_fixnum((intptr_t)pc);
       const scheme__code *callee = simple_entry(vm, base, a);
-      if (callee != NULL)
+      if (callee != NULL) {
+        STEP();
         ENTER(callee, base);
-      else
+      } else {
         OUTCALL(call(vm, base));
+      }
       break;
     }
     case SCHEME__OP_TAIL_CALL: {
-      /*
-       * A procedure calling itself goes on in the same frame, unless the
-       * fuel needs counting.
-       */
+      /* A procedure calling itself goes on in the same frame. */
       if (scheme_is_eq(stack[sp - a - 1], vm->regs[REG_CLOSURE]) &&
-          a == code->params && !code->rest && vm->fuel == SIZE_MAX) {
+          a == code->params && !code->rest) {
+        STEP();
         for (size_t k = 0; k < a; k++)
           stack[fp + 1 + k] = stack[sp - a + k];
         sp = fp + 1 + a;
@@ -892,10 +904,12 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
         stack[fp + k] = stack[sp - a - 1 + k];
       sp = fp + a + 1;
       const scheme__code *callee = simple_entry(vm, fp, a);
-      if (callee != NULL)
+      if (callee != NULL) {
+        STEP();
         ENTER(callee, fp);
-      else
+      } else {
         OUTCALL(call(vm, fp));
+      }
       break;
     }
     case SCHEME__OP_RETURN: {
@@ -1188,6 +1202,8 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
     /* Gives back what a deep recursion left behind. */
     scheme_value *stack = realloc(STACK, RETAINED_STACK * sizeof(*stack));
     if (stack != NULL) {
+      scheme__gc_release(vm->gc, NULL,
+                         (vm->stack_cap - RETAINED_STACK) * sizeof(*stack));
       STACK = stack;
       vm->stack_cap = RETAINED_STACK;
     }
@@ -1272,7 +1288,9 @@ void scheme__vm_set_stack_limit(scheme_vm *vm, size_t slots) {
   vm->stack_limit = slots;
 }
 
-void scheme__vm_set_fuel(scheme_vm *vm, size_t entries) { vm->fuel = entries; }
+void scheme__vm_set_fuel(scheme_vm *vm, size_t steps) {
+  scheme__budget_set_fuel(vm->budget, steps);
+}
 
 /* The closure that the outermost frame returns to. */
 static scheme_status make_halt(scheme_vm *vm) {
@@ -1350,7 +1368,7 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
     return SCHEME_ERROR_OUT_OF_MEMORY;
   vm->gc = gc;
   vm->stack_limit = DEFAULT_STACK_LIMIT;
-  vm->fuel = SIZE_MAX;
+  vm->budget = scheme__gc_budget(gc);
   for (size_t k = 0; k < REG_COUNT; k++)
     vm->regs[k] = scheme_false();
   vm->regs[REG_WINDERS] = scheme_empty_list();
@@ -1364,12 +1382,15 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
   scheme__gc_push_root(gc, &vm->stack);
   scheme__gc_push_root(gc, &vm->regs_root);
 
-  STACK = malloc(INITIAL_STACK * sizeof(scheme_value));
+  if (scheme__gc_try_account(gc, INITIAL_STACK * sizeof(scheme_value))) {
+    STACK = malloc(INITIAL_STACK * sizeof(scheme_value));
+    /* Released with the machine. */
+    vm->stack_cap = INITIAL_STACK;
+  }
   if (STACK == NULL) {
     scheme_vm_free(vm);
     return SCHEME_ERROR_OUT_OF_MEMORY;
   }
-  vm->stack_cap = INITIAL_STACK;
 
   static const struct {
     const scheme__builtin *table;
@@ -1421,13 +1442,17 @@ void scheme_vm_free(scheme_vm *vm) {
     return;
   scheme__gc_pop_root(vm->gc, &vm->regs_root);
   scheme__gc_pop_root(vm->gc, &vm->stack);
-  free(STACK);
+  scheme__gc_release(vm->gc, STACK, vm->stack_cap * sizeof(scheme_value));
   free(vm);
 }
 
 /* The interface for the standard procedures. */
 
 scheme_gc *scheme__vm_gc(scheme_vm *vm) { return vm->gc; }
+
+void *scheme__vm_primitive_data(scheme_vm *vm) {
+  return scheme__primitive_of(STACK[vm->call_base])->data;
+}
 
 scheme_value scheme__vm_get(const scheme_vm *vm, scheme__vm_register r) {
   return vm->regs[r];

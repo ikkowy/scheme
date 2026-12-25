@@ -33,10 +33,11 @@ typedef scheme_status scheme_primitive_fn(scheme_vm *vm, scheme_value *args,
 typedef struct {
   scheme__object header;
   scheme_primitive_fn *fn;
-  const char *name; /* static ASCII */
+  const char *name; /* ASCII that outlives the primitive */
   size_t min_args;
   size_t max_args;
-  int op; /* the instruction doing it inline, or -1 */
+  int op;     /* the instruction doing it inline, or -1 */
+  void *data; /* for fn, which reads it with scheme__vm_primitive_data() */
 } scheme__primitive;
 
 /* The source position of an instruction that can fail. */

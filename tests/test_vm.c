@@ -352,7 +352,7 @@ static void test_loops(void) {
 static void test_fuel(void) {
   char expected[32];
   snprintf(expected, sizeof(expected), "status %d",
-           (int)SCHEME_ERROR_RESTRICTION);
+           (int)SCHEME_ERROR_STEP_LIMIT);
   scheme__vm_set_fuel(vm, 1000);
   EVAL("(let loop () (loop))", expected);
   EVAL("(define (f) (guard (e (#t (f))) (f))) (f)", expected);

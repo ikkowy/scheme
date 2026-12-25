@@ -3,7 +3,8 @@
  *
  * Textual ports carry UTF-8. Reading decodes it and turns each invalid byte
  * into U+FFFD. Ports buffer their data; output reaches its destination when
- * the buffer fills, on scheme_flush_output_port() and on closing.
+ * the buffer fills, on scheme_flush_output_port() and on closing; output
+ * that fails to be written is dropped.
  *
  * A port that is collected without being closed is closed then, but its
  * output may be lost if flushing fails.

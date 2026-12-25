@@ -12,6 +12,30 @@ struct bigint {
   mp_int n;
 };
 
+/* Per thread, as each instance runs on one thread at a time. */
+static _Thread_local size_t max_bits = SIZE_MAX;
+
+size_t bigint_set_max_bits(size_t bits) {
+  size_t old = max_bits;
+  max_bits = bits;
+  return old;
+}
+
+/* Whether a result of up to bits bits is allowed. */
+static bool allows(size_t bits) { return bits <= max_bits; }
+
+static size_t bits_of(const bigint *a) { return (size_t)mp_count_bits(&a->n); }
+
+static size_t larger(size_t a, size_t b) { return a > b ? a : b; }
+
+/*
+ * Finishes an operation whose result was allowed by a bound below its
+ * size: the result itself must be allowed, too.
+ */
+static bool finish(mp_err e, const bigint *r) {
+  return e == MP_OKAY && allows(bits_of(r));
+}
+
 bigint *bigint_new(void) {
   bigint *a = malloc(sizeof(*a));
   if (a == NULL)
@@ -80,15 +104,22 @@ size_t bigint_bit_length(const bigint *a) {
 }
 
 bool bigint_add(bigint *r, const bigint *a, const bigint *b) {
-  return mp_add(&a->n, &b->n, &r->n) == MP_OKAY;
+  if (!allows(larger(bits_of(a), bits_of(b))))
+    return false;
+  return finish(mp_add(&a->n, &b->n, &r->n), r);
 }
 
 bool bigint_sub(bigint *r, const bigint *a, const bigint *b) {
-  return mp_sub(&a->n, &b->n, &r->n) == MP_OKAY;
+  if (!allows(larger(bits_of(a), bits_of(b))))
+    return false;
+  return finish(mp_sub(&a->n, &b->n, &r->n), r);
 }
 
 bool bigint_mul(bigint *r, const bigint *a, const bigint *b) {
-  return mp_mul(&a->n, &b->n, &r->n) == MP_OKAY;
+  size_t bits = bits_of(a) + bits_of(b);
+  if (bits > 0 && !allows(bits - 1))
+    return false;
+  return finish(mp_mul(&a->n, &b->n, &r->n), r);
 }
 
 bool bigint_neg(bigint *r, const bigint *a) {
@@ -109,6 +140,8 @@ bool bigint_divide_truncate(bigint *q, bigint *rem, const bigint *a,
 
 bool bigint_shift_left(bigint *r, const bigint *a, size_t bits) {
   assert(bits <= INT_MAX);
+  if (!allows(bits_of(a) + bits))
+    return false;
   return mp_mul_2d(&a->n, (int)bits, &r->n) == MP_OKAY;
 }
 
@@ -118,7 +151,13 @@ bool bigint_gcd(bigint *r, const bigint *a, const bigint *b) {
 
 bool bigint_pow(bigint *r, const bigint *a, int exponent) {
   assert(exponent >= 0);
-  return mp_expt_n(&a->n, exponent, &r->n) == MP_OKAY;
+  /* The result takes at least (bits - 1) * exponent + 1 bits. */
+  size_t bits = bits_of(a);
+  if (exponent > 1 && bits > 1 &&
+      (bits - 1 > (SIZE_MAX - 1) / (size_t)exponent ||
+       !allows((bits - 1) * (size_t)exponent + 1)))
+    return false;
+  return finish(mp_expt_n(&a->n, exponent, &r->n), r);
 }
 
 bool bigint_sqrt(bigint *r, const bigint *a) {
@@ -128,7 +167,11 @@ bool bigint_sqrt(bigint *r, const bigint *a) {
 
 bool bigint_from_ascii(bigint *r, const char *s, size_t len, int radix) {
   assert(radix >= 2 && radix <= 36);
-  if (len == SIZE_MAX)
+  size_t digit_bits = 1;
+  while (((size_t)1 << digit_bits) < (size_t)radix)
+    digit_bits++;
+  if (len == SIZE_MAX || len > SIZE_MAX / digit_bits ||
+      !allows(len * digit_bits))
     return false;
   char *z = malloc(len + 1);
   if (z == NULL)

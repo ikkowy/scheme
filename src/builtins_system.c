@@ -23,8 +23,17 @@ static scheme_status out_of_memory_unless(bool ok) {
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
+/* Fails unless the instance has the capability. */
+#define REQUIRE(capability, what)                                              \
+  do {                                                                         \
+    if (!(scheme__gc_capabilities(scheme__vm_gc(vm)) & (capability)))          \
+      return scheme__vm_fail(vm, SCHEME_ERROR_RESTRICTION,                     \
+                             what " is not permitted");                        \
+  } while (0)
+
 /* A fresh list, so that changing it leaves the command line alone. */
 PRIMITIVE(p_command_line) {
+  REQUIRE(SCHEME__CAPABILITY_PROCESS, "the command line");
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value l = scheme__vm_get(vm, SCHEME__VM_COMMAND_LINE);
   scheme_value head = scheme_empty_list(), last = scheme_false();
@@ -62,6 +71,7 @@ static bool system_string(scheme_gc *gc, const char *text, scheme_value *out) {
 }
 
 PRIMITIVE(p_get_environment_variable) {
+  REQUIRE(SCHEME__CAPABILITY_PROCESS, "access to the environment");
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s != SCHEME_OK)
     return s;
@@ -81,6 +91,7 @@ PRIMITIVE(p_get_environment_variable) {
 
 /* An association list of the variables that are UTF-8. */
 PRIMITIVE(p_get_environment_variables) {
+  REQUIRE(SCHEME__CAPABILITY_PROCESS, "access to the environment");
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value list = scheme_empty_list(), name = scheme_false();
   scheme_value value = scheme_false();
@@ -110,6 +121,7 @@ PRIMITIVE(p_get_environment_variables) {
 }
 
 PRIMITIVE(p_current_second) {
+  REQUIRE(SCHEME__CAPABILITY_TIME, "the clock");
   struct timespec t;
   if (clock_gettime(CLOCK_REALTIME, &t) != 0)
     return SCHEME_ERROR_IO;
@@ -120,6 +132,7 @@ PRIMITIVE(p_current_second) {
 #define JIFFIES_PER_SECOND 1000000000L
 
 PRIMITIVE(p_current_jiffy) {
+  REQUIRE(SCHEME__CAPABILITY_TIME, "the clock");
   struct timespec t;
   if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
     return SCHEME_ERROR_IO;
@@ -150,6 +163,7 @@ PRIMITIVE(p_features) {
 
 /* (%exit obj) ends the program at once; exit unwinds first. */
 PRIMITIVE(p_exit) {
+  REQUIRE(SCHEME__CAPABILITY_PROCESS, "exit");
   scheme__vm_exit(vm, args[0]);
   return SCHEME_OK;
 }

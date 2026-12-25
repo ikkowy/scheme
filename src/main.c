@@ -1,8 +1,7 @@
 /* The interpreter: runs a program file, or reads, evaluates and prints. */
 
-#include "error_object.h"
 #include "lineedit.h"
-#include "printer.h"
+#include "report.h"
 #include "vm.h"
 
 #include <locale.h>
@@ -66,83 +65,6 @@ static void skip_line(scheme_gc *gc, scheme_value in) {
   }
 }
 
-static scheme_status print_position(scheme_gc *gc, scheme_value port,
-                                    scheme_lexer_position p) {
-  if (p.line == 0)
-    return SCHEME_OK;
-  char text[64];
-  int n = snprintf(text, sizeof(text), "%zu:%zu: ", p.line, p.column);
-  return scheme_write_utf8(gc, port, (const uint8_t *)text, (size_t)n);
-}
-
-static scheme_status print_text(scheme_gc *gc, scheme_value port,
-                                const char *text) {
-  return scheme_write_utf8(gc, port, (const uint8_t *)text, strlen(text));
-}
-
-static scheme_status print_syntax_error(scheme_gc *gc, scheme_value port,
-                                        const scheme_syntax_error *e) {
-  scheme_value form = e->form;
-  SCHEME_GC_PROTECT(gc, form);
-  scheme_status s = print_position(gc, port, e->position);
-  if (s == SCHEME_OK)
-    s = print_text(gc, port, "syntax error: ");
-  if (s == SCHEME_OK)
-    s = print_text(gc, port, e->message);
-  if (s == SCHEME_OK)
-    s = print_text(gc, port, ": ");
-  if (s == SCHEME_OK)
-    s = scheme_write(gc, form, port, SCHEME_WRITE);
-  SCHEME_GC_UNPROTECT(gc, form);
-  return s;
-}
-
-static scheme_status print_raised(scheme_gc *gc, scheme_value port,
-                                  scheme_value obj) {
-  SCHEME_GC_PROTECT(gc, obj);
-  scheme_status s;
-  if (!scheme_is_error_object(obj)) {
-    s = print_text(gc, port, "uncaught exception: ");
-    if (s == SCHEME_OK)
-      s = scheme_write(gc, obj, port, SCHEME_WRITE);
-    SCHEME_GC_UNPROTECT(gc, obj);
-    return s;
-  }
-  s = print_position(gc, port, scheme_error_object_position(obj));
-  if (s == SCHEME_OK)
-    s = print_text(gc, port, "error: ");
-  if (s == SCHEME_OK)
-    s = scheme_write(gc, scheme_error_object_message(obj), port,
-                     SCHEME_DISPLAY);
-  scheme_value l = scheme_error_object_irritants(obj);
-  SCHEME_GC_PROTECT(gc, l);
-  for (; s == SCHEME_OK && scheme_is_pair(l); l = scheme_cdr(l)) {
-    s = print_text(gc, port, " ");
-    if (s == SCHEME_OK)
-      s = scheme_write(gc, scheme_car(l), port, SCHEME_WRITE);
-  }
-  SCHEME_GC_UNPROTECT(gc, l);
-  SCHEME_GC_UNPROTECT(gc, obj);
-  return s;
-}
-
-static scheme_status print_result(scheme_gc *gc, scheme_value port,
-                                  scheme_value result) {
-  scheme_status s = SCHEME_OK;
-  size_t n = scheme_vm_value_count(result);
-  SCHEME_GC_PROTECT(gc, result);
-  for (size_t k = 0; k < n && s == SCHEME_OK; k++) {
-    scheme_value v = scheme_vm_value(result, k);
-    if (n == 1 && scheme_is_unspecified(v))
-      break;
-    s = scheme_write(gc, v, port, SCHEME_WRITE);
-    if (s == SCHEME_OK)
-      s = scheme_newline(gc, port);
-  }
-  SCHEME_GC_UNPROTECT(gc, result);
-  return s;
-}
-
 /* How forms come in: typed at the console, or from a program file. */
 typedef struct {
   scheme_gc *gc;
@@ -176,9 +98,9 @@ static bool step(const session *ss, scheme_status *status, bool *failed) {
   scheme_status s = scheme_read(gc, ss->in, map, &form, &read_error);
   if (s == SCHEME_ERROR_READ) {
     *failed = true;
-    s = print_position(gc, err, read_error.position);
+    s = scheme__report_position(gc, err, read_error.position);
     if (s == SCHEME_OK)
-      s = print_text(gc, err, scheme_read_error_message(&read_error));
+      s = scheme__report_text(gc, err, scheme_read_error_message(&read_error));
     if (s == SCHEME_OK)
       s = scheme_newline(gc, err);
     if (ss->file == NULL)
@@ -189,12 +111,14 @@ static bool step(const session *ss, scheme_status *status, bool *failed) {
     s = scheme_vm_eval(ss->vm, form, map, &result, &syntax_error);
     *failed = s == SCHEME_ERROR_SYNTAX || s == SCHEME_ERROR_UNCAUGHT;
     if (s == SCHEME_OK && ss->file == NULL)
-      s = print_result(gc, ss->out, result);
+      s = scheme__report_result(gc, ss->out, result);
     else if (s == SCHEME_ERROR_SYNTAX &&
-             (s = print_syntax_error(gc, err, &syntax_error)) == SCHEME_OK)
+             (s = scheme__report_syntax_error(gc, err, &syntax_error)) ==
+                 SCHEME_OK)
       s = scheme_newline(gc, err);
     else if (s == SCHEME_ERROR_UNCAUGHT &&
-             (s = print_raised(gc, err, scheme_vm_raised(ss->vm))) == SCHEME_OK)
+             (s = scheme__report_raised(gc, err, scheme_vm_raised(ss->vm))) ==
+                 SCHEME_OK)
       s = scheme_newline(gc, err);
   }
   SCHEME_GC_UNPROTECT(gc, form);
@@ -295,7 +219,9 @@ int main(int argc, char **argv) {
   setlocale(LC_CTYPE, "");
 
   scheme_gc *gc = scheme_gc_new();
-  if (gc == NULL) {
+  if (gc == NULL ||
+      !scheme__gc_set_library_path(gc, getenv("SCHEME_LIBRARY_PATH"))) {
+    scheme_gc_free(gc);
     fputs("out of memory\n", stderr);
     return EXIT_FAILURE;
   }

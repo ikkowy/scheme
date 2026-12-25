@@ -1555,6 +1555,8 @@ static scheme_status read_file(compiler *c, const char *path, bool fold_case,
                                scheme_value form,
                                scheme_lexer_position position,
                                scheme_value *out) {
+  if (!(scheme__gc_capabilities(c->gc) & SCHEME__CAPABILITY_FILES))
+    return syntax_error_text(c, form, position, "file access is not permitted");
   FILE *f = fopen(path, "rb");
   if (f == NULL)
     return syntax_error_text(c, form, position, "cannot open file \"%s\"",
@@ -1749,7 +1751,9 @@ static scheme_status register_library(compiler *c, scheme_value name,
 }
 
 /* The file of a library, malloc'd, or NULL if there is none. */
-static char *library_file(scheme_value name, const char *origin) {
+static char *library_file(compiler *c, scheme_value name, const char *origin) {
+  if (!(scheme__gc_capabilities(c->gc) & SCHEME__CAPABILITY_FILES))
+    return NULL;
   size_t len = 0;
   for (scheme_value l = name; scheme_is_pair(l); l = scheme_cdr(l)) {
     size_t n = 24;
@@ -1776,7 +1780,7 @@ static char *library_file(scheme_value name, const char *origin) {
   strcpy(p, ".sld");
 
   /* Next to the importing file, along the search path, then here. */
-  const char *search = getenv("SCHEME_LIBRARY_PATH");
+  const char *search = scheme__gc_library_path(c->gc);
   char *found = NULL;
   for (int round = 0; found == NULL && round < 3; round++) {
     const char *dirs = round == 0   ? (origin != NULL ? "" : NULL)
@@ -1849,7 +1853,7 @@ static scheme_status evaluate_requirement(compiler *c, scheme_value form,
         s = library_name(c, second(next), position, &name);
         char *file = NULL;
         if (s == SCHEME_OK && scheme_is_false(find_library(c, name)))
-          file = library_file(name, origin_of(c, form));
+          file = library_file(c, name, origin_of(c, form));
         value = s == SCHEME_OK &&
                 (file != NULL || !scheme_is_false(find_library(c, name)));
         free(file);
@@ -2133,7 +2137,7 @@ static scheme_status parse_import(compiler *c, const parse_task *t) {
       if (!scheme_is_false(t->name) && is_same_name(t->name, name))
         return syntax_error(c, "library file does not define it", name,
                             position);
-      char *path = library_file(name, origin_of(c, set));
+      char *path = library_file(c, name, origin_of(c, set));
       if (path == NULL)
         return syntax_error(c, "library not found", name, position);
       scheme_value forms;
@@ -2855,7 +2859,8 @@ static scheme_status parse(compiler *c, scheme_value form,
                            scheme_lexer_position position, lambda *top) {
   scheme_status s = push_parse(c, PARSE_TOPLEVEL, form, position, top,
                                &top->body, scheme_false());
-  while (s == SCHEME_OK && c->parse_count > 0) {
+  while (s == SCHEME_OK && c->parse_count > 0 &&
+         (s = scheme__budget_step(scheme__gc_budget(c->gc))) == SCHEME_OK) {
     parse_task t = c->parse_tasks[--c->parse_count];
     switch (t.kind) {
     case PARSE_EXPRESSION:
@@ -2880,7 +2885,7 @@ static scheme_status parse(compiler *c, scheme_value form,
 
 /* Analysis. */
 
-bool scheme__compiler_optimizes = true;
+_Thread_local bool scheme__compiler_optimizes = true;
 
 /* Whether a call applies a lambda expression to as many arguments. */
 static bool is_let(const node *n) {

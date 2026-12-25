@@ -41,9 +41,24 @@ typedef enum {
   SCHEME_ERROR_SYNTAX,
   /* An object was raised and no exception handler took it. */
   SCHEME_ERROR_UNCAUGHT,
+  /* The program took more steps than allowed. */
+  SCHEME_ERROR_STEP_LIMIT,
+  /* The program ran past its deadline. */
+  SCHEME_ERROR_TIMEOUT,
+  /* The host asked the program to stop. */
+  SCHEME_ERROR_INTERRUPTED,
   /* The program asked to end, with exit or emergency-exit. */
   SCHEME_EXIT
 } scheme_status;
+
+/**
+ * Whether a failure ends the evaluation instead of being raised as an error
+ * that the program may handle: exhausted memory and limits.
+ */
+static inline bool scheme__is_fatal(scheme_status s) {
+  return s == SCHEME_ERROR_OUT_OF_MEMORY || s == SCHEME_ERROR_STEP_LIMIT ||
+         s == SCHEME_ERROR_TIMEOUT || s == SCHEME_ERROR_INTERRUPTED;
+}
 
 typedef struct scheme_gc scheme_gc;
 

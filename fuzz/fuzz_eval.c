@@ -1,7 +1,9 @@
 /*
  * Turns the input into a well-formed program, runs it once as it is and once
  * compiled without optimization and with a collection after every few
- * allocations, and checks that both runs print the same. Set
+ * allocations, and checks that both runs print the same. A third run in an
+ * instance with little memory checks that running out of it leaves the
+ * instance usable. Set
  * SCHEME_FUZZ_SHOW to print the program and its output, and
  * SCHEME_FUZZ_PROGRAM to a file to run it instead.
  */
@@ -10,6 +12,7 @@
 #include "port.h"
 #include "printer.h"
 #include "reader.h"
+#include "scheme.h"
 #include "str.h"
 #include "vm.h"
 
@@ -31,7 +34,11 @@ enum {
   /* Room enough to run out of fuel first, as frames differ in size. */
   STACK_SLOTS = 1 << 23,
   STRESS_EVERY = 3,
-  STRESS_NURSERY = 1 << 14
+  STRESS_NURSERY = 1 << 14,
+  /* The sandbox's memory limit: what the standard library needs and some. */
+  SANDBOX_MEMORY = 256 << 10,
+  SANDBOX_MEMORY_STEP = 16 << 10,
+  SANDBOX_MEMORY_STEPS = 64
 };
 
 /* Definitions every program can use. */
@@ -743,7 +750,7 @@ static char *run(const char *text, size_t len, bool checked, size_t *out_len) {
       s = note(gc, v[1], "raised ", scheme_vm_raised(vm));
     else if (s == SCHEME_ERROR_SYNTAX)
       s = say(gc, v[1], "syntax error\n");
-    else if (s == SCHEME_ERROR_RESTRICTION)
+    else if (s == SCHEME_ERROR_STEP_LIMIT)
       s = say(gc, v[1], "out of fuel\n");
     if (s != SCHEME_OK)
       break;
@@ -764,6 +771,37 @@ done:
   SCHEME_GC_UNPROTECT(gc, v);
   scheme_gc_free(gc);
   return result;
+}
+
+/* Runs the program in a sandbox whose memory limit is about to be reached. */
+static void run_sandboxed(const char *text, size_t len, unsigned seed) {
+  scheme_config config = {0};
+  config.memory_limit =
+      SANDBOX_MEMORY + seed % SANDBOX_MEMORY_STEPS * SANDBOX_MEMORY_STEP;
+  config.step_limit = FUEL;
+  config.output_limit = 1 << 12;
+  scheme_instance *instance = scheme_instance_new(&config);
+  if (instance == NULL)
+    return;
+  char *out;
+  scheme_result r = scheme_instance_eval(instance, text, len, &out);
+  if (out == NULL ||
+      (r == SCHEME_RESULT_OUT_OF_MEMORY && strcmp(out, "out of memory") != 0)) {
+    fprintf(stderr, "sandboxed run ended by %d: %s\n", (int)r,
+            out != NULL ? out : "(no text)");
+    abort();
+  }
+  free(out);
+  /* Whatever happened, the instance goes on. */
+  r = scheme_instance_eval(instance, "(car (list 3))", 14, &out);
+  if (r != SCHEME_RESULT_OUT_OF_MEMORY &&
+      (r != SCHEME_RESULT_OK || out == NULL || strcmp(out, "3\n") != 0)) {
+    fprintf(stderr, "sandbox after the run: %d: %s\n", (int)r,
+            out != NULL ? out : "(no text)");
+    abort();
+  }
+  free(out);
+  scheme_instance_free(instance);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -793,6 +831,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   }
   free(plain);
   free(checked);
+  run_sandboxed(g.text, g.len, size > 0 ? data[size - 1] : 0);
   free(g.text);
   return 0;
 }

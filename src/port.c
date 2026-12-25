@@ -46,10 +46,14 @@ static bool reserve(scheme_gc *gc, scheme__port *p, size_t extra) {
       return false;
     cap *= 2;
   }
-  uint8_t *buffer = realloc(p->buffer, cap);
-  if (buffer == NULL)
+  /* Collecting here would move the port. */
+  if (!scheme__gc_try_account(gc, cap - p->cap))
     return false;
-  scheme__gc_account(gc, cap - p->cap);
+  uint8_t *buffer = realloc(p->buffer, cap);
+  if (buffer == NULL) {
+    scheme__gc_release(gc, NULL, cap - p->cap);
+    return false;
+  }
   p->buffer = buffer;
   p->cap = cap;
   return true;
@@ -74,9 +78,11 @@ static scheme_status fill(scheme_gc *gc, scheme__port *p, bool *eof) {
 
 static scheme_status flush(scheme__port *p) {
   if (p->ops != NULL && p->len > 0) {
-    if (!p->ops->write(p->state, p->buffer, p->len))
-      return SCHEME_ERROR_IO;
+    /* Output that could not be written is dropped, not retried. */
+    bool written = p->ops->write(p->state, p->buffer, p->len);
     p->len = 0;
+    if (!written)
+      return SCHEME_ERROR_IO;
   }
   return SCHEME_OK;
 }

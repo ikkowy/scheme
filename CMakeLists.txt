@@ -55,6 +55,7 @@ add_library(scheme_core STATIC
     ${CMAKE_CURRENT_BINARY_DIR}/prelude.c
     src/arith.c
     src/bigint_tommath.c
+    src/budget.c
     src/bytevector.c
     src/chainbuf.c
     src/compiler.c
@@ -70,6 +71,8 @@ add_library(scheme_core STATIC
     src/procedure.c
     src/reader.c
     src/record.c
+    src/report.c
+    src/scheme.c
     src/str.c
     src/symbol.c
     src/syntax.c
@@ -78,7 +81,7 @@ add_library(scheme_core STATIC
     src/vector.c
     src/vm.c
 )
-target_include_directories(scheme_core PUBLIC src)
+target_include_directories(scheme_core PUBLIC include src)
 target_link_libraries(scheme_core PRIVATE m tommath unistring)
 
 add_executable(scheme src/main.c src/lineedit_libedit.c)
@@ -173,3 +176,8 @@ if(SCHEME_FUZZ)
         target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
     endforeach()
 endif()
+
+find_package(Threads REQUIRED)
+add_executable(test_instance tests/test_instance.c)
+target_link_libraries(test_instance PRIVATE scheme_core Threads::Threads)
+add_test(NAME instance COMMAND test_instance)

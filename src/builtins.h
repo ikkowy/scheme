@@ -50,6 +50,9 @@ typedef enum {
 
 scheme_gc *scheme__vm_gc(scheme_vm *vm);
 
+/** The data of the running primitive. */
+void *scheme__vm_primitive_data(scheme_vm *vm);
+
 scheme_value scheme__vm_get(const scheme_vm *vm, scheme__vm_register r);
 
 void scheme__vm_set(scheme_vm *vm, scheme__vm_register r, scheme_value v);

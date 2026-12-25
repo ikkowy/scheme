@@ -368,18 +368,27 @@ PRIMITIVE(p_reverse) {
   return s;
 }
 
-/* The list after k pairs, which must exist. */
+/*
+ * The list after k pairs, which must exist. On a circular list, the steps
+ * around the cycle are skipped, so that a large k takes no long.
+ */
 static scheme_status tail_of(scheme_vm *vm, scheme_value *args,
                              scheme_value *out) {
   size_t k;
   scheme_status s = scheme__index(vm, args, 1, SIZE_MAX, &k);
   if (s != SCHEME_OK)
     return s;
-  scheme_value l = args[0];
-  for (; k > 0; k--) {
+  scheme_value l = args[0], slow = args[0];
+  for (size_t steps = 1; k > 0; k--, steps++) {
     if (!scheme_is_pair(l))
       return scheme__vm_bad_argument(vm, 1, SCHEME_ERROR_OUT_OF_RANGE);
     l = scheme_cdr(l);
+    if (steps % 2 == 0) {
+      slow = scheme_cdr(slow);
+      /* Then every steps / 2 pairs from here on, the list repeats. */
+      if (scheme_is_eq(slow, l))
+        k = (k - 1) % (steps / 2) + 1;
+    }
   }
   *out = l;
   return SCHEME_OK;

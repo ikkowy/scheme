@@ -17,6 +17,7 @@
 #ifndef SCHEME_GC_H
 #define SCHEME_GC_H
 
+#include "budget.h"
 #include "idmap.h"
 #include "value.h"
 
@@ -116,6 +117,21 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size);
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size);
 
 /**
+ * Counts size bytes like scheme__gc_account() if they stay within the
+ * limit, without collecting, so that no object moves. Garbage not yet
+ * collected counts, too.
+ */
+bool scheme__gc_try_account(scheme_gc *gc, size_t size);
+
+/**
+ * Limits the bytes the heap may hold, buffers included; SIZE_MAX, the
+ * default, means no limit. An allocation beyond it fails as if memory were
+ * exhausted. The memory in use may be about twice the limit during a
+ * collection, plus the nursery.
+ */
+void scheme__gc_set_limit(scheme_gc *gc, size_t bytes);
+
+/**
  * Counts size bytes toward the heap that an object owns but that were
  * allocated elsewhere. They must be included in the object's size when it
  * is freed.
@@ -126,6 +142,34 @@ typedef struct scheme__symbol_table scheme__symbol_table;
 
 /** The table of interned symbols, which the collector keeps weakly. */
 scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc);
+
+/** What the programs of the collector's instance may spend. */
+scheme__budget *scheme__gc_budget(scheme_gc *gc);
+
+/** What the programs of an instance may reach beyond it. */
+enum {
+  /* Opening, testing and deleting files, and loading and including them. */
+  SCHEME__CAPABILITY_FILES = 1,
+  /* The command line, environment variables, and exit. */
+  SCHEME__CAPABILITY_PROCESS = 2,
+  /* The clocks. */
+  SCHEME__CAPABILITY_TIME = 4,
+  SCHEME__CAPABILITY_ALL = 7
+};
+
+/** The capabilities of the collector's instance; all of them by default. */
+unsigned scheme__gc_capabilities(const scheme_gc *gc);
+
+void scheme__gc_set_capabilities(scheme_gc *gc, unsigned capabilities);
+
+/**
+ * The directories, separated by colons, where libraries are searched after
+ * the directory of the importing file; NULL for none, the default.
+ */
+const char *scheme__gc_library_path(const scheme_gc *gc);
+
+/** Sets the library path to a copy of path; false if out of memory. */
+bool scheme__gc_set_library_path(scheme_gc *gc, const char *path);
 
 size_t scheme_gc_object_count(const scheme_gc *gc);
 size_t scheme_gc_allocated_bytes(const scheme_gc *gc);

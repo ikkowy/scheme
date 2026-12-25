@@ -341,7 +341,8 @@ static void test_custom_output(void) {
   scheme_write_char(gc, p, 'a');
   src.fail = true;
   CHECK_EQ_INT(scheme_flush_output_port(gc, p), SCHEME_ERROR_IO);
-  CHECK_EQ_INT(scheme_close_port(gc, p), SCHEME_ERROR_IO);
+  /* The output that failed is dropped, so closing has nothing to write. */
+  CHECK_EQ_INT(scheme_close_port(gc, p), SCHEME_OK);
   CHECK_EQ_INT(src.closed, 1);
 
   /* Collecting an open output port flushes it. */

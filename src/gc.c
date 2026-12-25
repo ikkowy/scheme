@@ -95,6 +95,7 @@ struct scheme_gc {
   size_t nursery_size;
   size_t base_nursery_size;
   size_t major_threshold;
+  size_t limit; /* on allocated, SIZE_MAX for none */
 
   scheme__gc_weak_map *weak_maps;
   /* Collections are put off while this is not zero. */
@@ -124,6 +125,9 @@ struct scheme_gc {
   size_t stress_collections;
 
   scheme__symbol_table symbols;
+  scheme__budget budget;
+  unsigned capabilities;
+  char *library_path;
 };
 
 /* Includes the buffers the object owns. */
@@ -666,6 +670,10 @@ static void refresh(scheme_gc *gc) {
   size_t budget = gc->young_bytes < gc->nursery_size
                       ? gc->nursery_size - gc->young_bytes
                       : 0;
+  /* Inline allocation stays within the limit. */
+  size_t left = gc->allocated < gc->limit ? gc->limit - gc->allocated : 0;
+  if (left < budget)
+    budget = left;
   /* In the stress mode every allocation goes the slow way, which counts. */
   if (gc->stress > 0)
     room = 0;
@@ -769,6 +777,14 @@ static void make_room(scheme_gc *gc, size_t size) {
                     size > gc->major_threshold - gc->allocated);
 }
 
+/* Whether size bytes more stay within the limit, after a full collection. */
+static bool fits(scheme_gc *gc, size_t size) {
+  if (size <= gc->limit && gc->allocated <= gc->limit - size)
+    return true;
+  collect(gc, true);
+  return size <= gc->limit && gc->allocated <= gc->limit - size;
+}
+
 static void init_header(scheme__object *obj, scheme_type type, size_t size,
                         uint8_t flags) {
   obj->type = (uint8_t)type;
@@ -789,6 +805,8 @@ static size_t movable_size(size_t size) {
 static scheme__object *allocate_pinned(scheme_gc *gc, scheme_type type,
                                        size_t size) {
   make_room(gc, size);
+  if (!fits(gc, size))
+    return NULL;
   scheme__object *obj = NULL;
   for (int attempt = 0; attempt < 2 && obj == NULL; attempt++) {
     if (attempt > 0)
@@ -846,6 +864,10 @@ scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
   }
   size = movable_size(size);
   make_room(gc, size);
+  if (!fits(gc, size)) {
+    refresh(gc);
+    return NULL;
+  }
   for (int attempt = 0; attempt < 2 && obj == NULL; attempt++) {
     if (attempt > 0)
       collect(gc, true);
@@ -881,6 +903,10 @@ scheme__object *scheme__gc_allocate_quick(scheme_gc *gc, scheme_type type,
 void *scheme__gc_malloc(scheme_gc *gc, size_t size) {
   flush(gc);
   make_room(gc, size);
+  if (!fits(gc, size)) {
+    refresh(gc);
+    return NULL;
+  }
   void *buffer = malloc(size);
   if (buffer == NULL) {
     collect(gc, true);
@@ -894,11 +920,24 @@ void *scheme__gc_malloc(scheme_gc *gc, size_t size) {
   return buffer;
 }
 
+void scheme__gc_set_limit(scheme_gc *gc, size_t bytes) {
+  flush(gc);
+  gc->limit = bytes;
+  refresh(gc);
+}
+
 void scheme__gc_account(scheme_gc *gc, size_t size) {
   flush(gc);
   gc->allocated += size;
   gc->young_bytes += size;
   refresh(gc);
+}
+
+bool scheme__gc_try_account(scheme_gc *gc, size_t size) {
+  if (size > gc->limit || gc->allocated > gc->limit - size)
+    return false;
+  scheme__gc_account(gc, size);
+  return true;
 }
 
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size) {
@@ -936,6 +975,10 @@ scheme_gc *scheme_gc_new(void) {
   if (gc == NULL)
     return NULL;
   gc->gray_limit = SIZE_MAX;
+  gc->limit = SIZE_MAX;
+  scheme__budget_init(&gc->budget);
+  gc->capabilities = SCHEME__CAPABILITY_ALL;
+  gc->library_path = NULL;
   scheme__gc_set_nursery_size(gc, NURSERY_SIZE);
   if (gc->eden.first == NULL) {
     free(gc);
@@ -971,10 +1014,38 @@ void scheme_gc_free(scheme_gc *gc) {
   free(gc->remembered.items);
   free(gc->gray.items);
   free(gc->symbols.slots);
+  free(gc->library_path);
   free(gc);
 }
 
 scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc) { return &gc->symbols; }
+
+scheme__budget *scheme__gc_budget(scheme_gc *gc) { return &gc->budget; }
+
+unsigned scheme__gc_capabilities(const scheme_gc *gc) {
+  return gc->capabilities;
+}
+
+void scheme__gc_set_capabilities(scheme_gc *gc, unsigned capabilities) {
+  gc->capabilities = capabilities;
+}
+
+const char *scheme__gc_library_path(const scheme_gc *gc) {
+  return gc->library_path;
+}
+
+bool scheme__gc_set_library_path(scheme_gc *gc, const char *path) {
+  char *copy = NULL;
+  if (path != NULL) {
+    copy = malloc(strlen(path) + 1);
+    if (copy == NULL)
+      return false;
+    strcpy(copy, path);
+  }
+  free(gc->library_path);
+  gc->library_path = copy;
+  return true;
+}
 
 size_t scheme_gc_object_count(const scheme_gc *gc) {
   return gc->object_count + gc->head.bumped;
