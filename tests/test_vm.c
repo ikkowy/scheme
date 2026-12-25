@@ -293,6 +293,62 @@ static void test_tail_calls(void) {
   scheme__vm_set_stack_limit(vm, DEFAULT_STACK_LIMIT);
 }
 
+/* Programs whose loops become jumps, with and without optimization. */
+static void test_loops(void) {
+  for (int optimize = 1; optimize >= 0; optimize--) {
+    scheme__compiler_optimizes = optimize;
+    EVAL("(define (sum n) (let loop ((i 0) (acc 0))"
+         " (if (< i n) (loop (+ i 1) (+ acc i)) acc)))"
+         "(sum 100000)",
+         "4999950000");
+    EVAL("(+ 1 (let loop ((i 0)) (if (< i 5) (loop (+ i 1)) i)))", "6");
+    EVAL("(let loop ((i 0) (fs '()))"
+         " (if (< i 3) (loop (+ i 1) (cons (lambda () i) fs))"
+         " (map (lambda (f) (f)) fs)))",
+         "(2 1 0)");
+    EVAL("(let loop ((i 0) (fs '()))"
+         " (if (< i 3)"
+         " (loop (+ i 1) (cons (lambda () (set! i (* i 10)) i) fs))"
+         " (map (lambda (f) (f)) fs)))",
+         "(20 10 0)");
+    EVAL("(let f ((n 5)) (if (= n 0) 0 (+ n (f (- n 1)))))", "15");
+    EVAL("(procedure? (let loop ((i 0)) (if (< i 3) (loop (+ i 1)) loop)))",
+         "#t");
+    EVAL("(let outer ((i 0) (acc '()))"
+         " (if (< i 3)"
+         " (let inner ((j 0) (acc acc))"
+         " (if (< j i) (inner (+ j 1) (cons (list i j) acc))"
+         " (outer (+ i 1) acc)))"
+         " (reverse acc)))",
+         "((1 0) (2 0) (2 1))");
+    EVAL("(do ((i 0 (+ i 1)) (v (make-vector 3) v)) ((= i 3) v)"
+         " (vector-set! v i (* i i)))",
+         "#(0 1 4)");
+    EVAL("(guard (e ((error-object? e) (error-object-message e)))"
+         " (let loop ((i 0))"
+         " (if (< i 2)"
+         " (begin (let () (define a (if (= i 1) b 1)) (define b 2) a)"
+         " (loop (+ i 1)))"
+         " 'done)))",
+         "\"variable used before its definition\"");
+    EVAL("(guard (e ((error-object? e) (error-object-message e)))"
+         " (let loop ((i 0)) (if (< i 1) (loop 1 2) i)))",
+         "\"loop: expected 1 argument, got 2\"");
+    EVAL("(define (f n) (define (g k) (if (= k 0) 'done (g (- k 1)))) (g n))"
+         "(f 1000000)",
+         "done");
+    EVAL("(let ((k #f) (count 0))"
+         " (let ((result (let loop ((i 0))"
+         " (if (= i 2) (call/cc (lambda (c) (set! k c))))"
+         " (if (< i 4) (loop (+ i 1)) i))))"
+         " (set! count (+ count 1))"
+         " (if (< count 3) (k #f))"
+         " (list result count)))",
+         "(4 3)");
+  }
+  scheme__compiler_optimizes = true;
+}
+
 static void test_fuel(void) {
   char expected[32];
   snprintf(expected, sizeof(expected), "status %d",
@@ -1884,6 +1940,7 @@ int main(void) {
   test_errors();
   test_syntax_errors();
   test_tail_calls();
+  test_loops();
   test_fuel();
   test_deep_recursion();
   test_continuations();

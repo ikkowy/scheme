@@ -26,6 +26,12 @@ typedef struct {
 } scheme_syntax_error;
 
 /**
+ * Whether the compiler optimizes, true by default; tests turn it off to
+ * compare.
+ */
+extern bool scheme__compiler_optimizes;
+
+/**
  * Compiles a top-level form into a procedure without parameters that
  * evaluates it. Global variables refer to the environment env; the form's
  * literal constants become immutable.

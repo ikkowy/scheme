@@ -72,8 +72,8 @@ scheme_value scheme_vm_value(scheme_value result, size_t k);
 void scheme__vm_set_stack_limit(scheme_vm *vm, size_t slots);
 
 /**
- * Limits the closure entries of all later evaluation, so that an endless
- * loop ends; once they are used up, evaluation fails with
+ * Limits the closure entries and loop iterations of all later evaluation,
+ * so that an endless loop ends; once they are used up, evaluation fails with
  * SCHEME_ERROR_RESTRICTION. SIZE_MAX means no limit, the default.
  */
 void scheme__vm_set_fuel(scheme_vm *vm, size_t entries);

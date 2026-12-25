@@ -1,8 +1,11 @@
 /*
  * Turns the input into a well-formed program, runs it once as it is and once
- * with a collection after every few allocations, and checks that both runs
- * print the same. Set SCHEME_FUZZ_SHOW to print the program.
+ * compiled without optimization and with a collection after every few
+ * allocations, and checks that both runs print the same. Set
+ * SCHEME_FUZZ_SHOW to print the program and its output, and
+ * SCHEME_FUZZ_PROGRAM to a file to run it instead.
  */
+#include "error_object.h"
 #include "gc.h"
 #include "port.h"
 #include "printer.h"
@@ -25,7 +28,8 @@ enum {
   /* Few, as a loop can double shared structure that is written out whole. */
   ROUNDS = 16,
   FUEL = 4000,
-  STACK_SLOTS = 20000,
+  /* Room enough to run out of fuel first, as frames differ in size. */
+  STACK_SLOTS = 1 << 23,
   STRESS_EVERY = 3,
   STRESS_NURSERY = 1 << 14
 };
@@ -419,15 +423,32 @@ static void special(gen *g, int depth) {
     break;
   }
   case 3: {
-    /* A loop that ends after a few rounds. */
+    /*
+     * A loop that ends after a few rounds, maybe with an inner loop that
+     * goes on with the outer one. Sometimes the loop's name is a variable
+     * of the body as well.
+     */
     int loop = g->names++, i = g->names++, acc = g->names++;
     emit(g, "(let v%d ((v%d 0) (v%d ", loop, i, acc);
     expression(g, depth + 1);
-    emit(g, ")) (if (< v%d %u) (v%d (+ v%d 1) ", i, choose(g, ROUNDS), loop, i);
+    emit(g, ")) (if (< v%d %u) ", i, choose(g, ROUNDS));
     g->local[g->locals++] = i;
     g->local[g->locals++] = acc;
-    expression(g, depth + 1);
-    emit(g, ") v%d))", acc);
+    if (choose(g, 4) == 0)
+      g->local[g->locals++] = loop;
+    if (choose(g, 3) == 0) {
+      int inner = g->names++, j = g->names++;
+      emit(g, "(let v%d ((v%d 0)) (if (< v%d %u) (v%d (+ v%d 1)) ", inner, j, j,
+           choose(g, 4), inner, j);
+      g->local[g->locals++] = j;
+      emit(g, "(v%d (+ v%d 1) ", loop, i);
+      expression(g, depth + 1);
+      emit(g, "))) v%d))", acc);
+    } else {
+      emit(g, "(v%d (+ v%d 1) ", loop, i);
+      expression(g, depth + 1);
+      emit(g, ") v%d))", acc);
+    }
     break;
   }
   case 4:
@@ -661,6 +682,13 @@ static scheme_status say(scheme_gc *gc, scheme_value out, const char *text) {
 static scheme_status note(scheme_gc *gc, scheme_value out, const char *label,
                           scheme_value v) {
   scheme_status s = say(gc, out, label);
+  if (s == SCHEME_OK && scheme_is_error_object(v)) {
+    s = scheme_write(gc, scheme_error_object_message(v), out, SCHEME_WRITE);
+    if (s == SCHEME_OK)
+      s = say(gc, out, " ");
+    if (s == SCHEME_OK)
+      v = scheme_error_object_irritants(v);
+  }
   if (s == SCHEME_OK)
     s = scheme_write(gc, v, out, SCHEME_WRITE);
   if (s == SCHEME_OK)
@@ -672,7 +700,8 @@ static scheme_status note(scheme_gc *gc, scheme_value out, const char *label,
  * Runs the program and returns what it printed, malloc'd, or NULL if memory
  * ran out, which makes the comparison moot.
  */
-static char *run(const char *text, size_t len, bool stress, size_t *out_len) {
+static char *run(const char *text, size_t len, bool checked, size_t *out_len) {
+  scheme__compiler_optimizes = !checked;
   scheme_gc *gc = scheme_gc_new();
   if (gc == NULL)
     return NULL;
@@ -694,7 +723,7 @@ static char *run(const char *text, size_t len, bool stress, size_t *out_len) {
     goto done;
   scheme__vm_set_fuel(vm, FUEL);
   scheme__vm_set_stack_limit(vm, STACK_SLOTS);
-  if (stress) {
+  if (checked) {
     /* Small spaces keep the many collections cheap. */
     scheme__gc_set_nursery_size(gc, STRESS_NURSERY);
     scheme__gc_set_stress(gc, STRESS_EVERY);
@@ -742,22 +771,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   if (g.text == NULL)
     return 0;
   program(&g);
+  /* Replaces the program with the text of a file, to examine it. */
+  const char *path = getenv("SCHEME_FUZZ_PROGRAM");
+  FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+  if (f != NULL) {
+    g.len = fread(g.text, 1, MAX_TEXT, f);
+    fclose(f);
+  }
   if (getenv("SCHEME_FUZZ_SHOW") != NULL)
     fprintf(stderr, "%.*s", (int)g.len, g.text);
 
-  size_t plain_len = 0, stressed_len = 0;
+  size_t plain_len = 0, checked_len = 0;
   char *plain = run(g.text, g.len, false, &plain_len);
-  char *stressed =
-      plain != NULL ? run(g.text, g.len, true, &stressed_len) : NULL;
+  char *checked = plain != NULL ? run(g.text, g.len, true, &checked_len) : NULL;
   if (getenv("SCHEME_FUZZ_SHOW") != NULL && plain != NULL)
     fprintf(stderr, "----\n%s", plain);
-  if (plain != NULL && stressed != NULL &&
-      (plain_len != stressed_len || memcmp(plain, stressed, plain_len) != 0)) {
-    fprintf(stderr, "plain run:\n%s\nstressed run:\n%s\n", plain, stressed);
+  if (plain != NULL && checked != NULL &&
+      (plain_len != checked_len || memcmp(plain, checked, plain_len) != 0)) {
+    fprintf(stderr, "optimized run:\n%s\nchecked run:\n%s\n", plain, checked);
     abort();
   }
   free(plain);
-  free(stressed);
+  free(checked);
   free(g.text);
   return 0;
 }

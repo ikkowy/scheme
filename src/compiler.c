@@ -37,9 +37,12 @@ typedef struct binding {
   size_t slot;
   bool assigned;        /* by set! */
   bool defined;         /* by an internal definition */
-  bool captured;        /* referred to by an inner lambda */
+  bool captured;        /* referred to by an inner closure */
   scheme_value macro;   /* a macro, or #f for a variable */
   struct binding *next; /* in the owner, the newest first */
+  /* The lambda expression its definition gives it, if any. */
+  struct lambda *value;
+  bool not_loop; /* found not to name a loop */
 } binding;
 
 struct lambda {
@@ -55,6 +58,14 @@ struct lambda {
   scheme_value name;
   scheme_value env; /* where its global variables are */
   struct node *body;
+  /*
+   * The lambda whose closure runs the body: itself, or for one called in
+   * place the closure around it. Set by analyze().
+   */
+  lambda *home;
+  binding *self; /* the variable whose definition it is the value of */
+  bool entered;  /* as a loop, from its one call from outside */
+  size_t head;   /* as a loop, where its iterations begin */
 };
 
 typedef enum {
@@ -70,8 +81,13 @@ typedef enum {
   NODE_CALL
 } node_kind;
 
+/* How a call takes part in a loop, whose lambda it holds. */
+typedef enum { LOOP_NONE, LOOP_ENTER, LOOP_JUMP } loop_role;
+
 typedef struct node {
   node_kind kind;
+  bool self;      /* a variable that holds the running closure */
+  loop_role loop; /* for a call */
   scheme_lexer_position position;
   scheme_value value; /* the constant, or the global's cell */
   binding *binding;
@@ -207,6 +223,7 @@ typedef struct {
   size_t line_cap;
   size_t depth;
   size_t max_depth;
+  size_t loops; /* the loops whose body is being generated */
 } builder;
 
 typedef enum {
@@ -218,6 +235,9 @@ typedef enum {
   GEN_CALL_DONE,
   GEN_INLINE_DONE,
   GEN_LET_BIND,
+  GEN_LOOP_HEAD,
+  GEN_LOOP_END,
+  GEN_LOOP_JUMP,
   GEN_LAMBDA_DONE
 } gen_kind;
 
@@ -476,23 +496,6 @@ static bool is_visible(lambda *scope, const binding *b) {
   return false;
 }
 
-/* Records that scope refers to b, which may belong to an outer lambda. */
-static scheme_status capture(lambda *scope, binding *b) {
-  for (lambda *l = scope; l != b->owner; l = l->parent) {
-    b->captured = true;
-    for (size_t k = 0; k < l->free_count; k++) {
-      /* The lambdas further out have it as well. */
-      if (l->free[k] == b)
-        return SCHEME_OK;
-    }
-    if (l->free_count == l->free_cap &&
-        !grow((void **)&l->free, &l->free_cap, sizeof(*l->free), 4))
-      return SCHEME_ERROR_OUT_OF_MEMORY;
-    l->free[l->free_count++] = b;
-  }
-  return SCHEME_OK;
-}
-
 /*
  * Continuations copy the stack, so a variable that set! assigns lives in a
  * box: resuming a continuation must not restore its old value. Closures
@@ -748,7 +751,7 @@ static scheme_status parse_variable(compiler *c, const parse_task *t) {
       return SCHEME_ERROR_OUT_OF_MEMORY;
     n->binding = d.binding;
     *t->dest = n;
-    return capture(t->scope, d.binding);
+    return SCHEME_OK;
   }
   node *n = new_node(c, NODE_GLOBAL, t->position, 0);
   if (n == NULL || !scheme__environment_cell(c->gc, d.env, d.symbol, &n->value))
@@ -776,9 +779,6 @@ static scheme_status parse_assignment(compiler *c, const parse_task *t) {
       return SCHEME_ERROR_OUT_OF_MEMORY;
     n->binding = d.binding;
     d.binding->assigned = true;
-    scheme_status s = capture(t->scope, d.binding);
-    if (s != SCHEME_OK)
-      return s;
   } else {
     if (scheme__environment_is_imported(d.env, d.symbol))
       return syntax_error(c, "cannot assign an imported variable", t->form,
@@ -921,16 +921,39 @@ static scheme_status rewrite_let(compiler *c, const parse_task *t,
     s = LIST_TAIL(c, &fn, scheme_cdr(rest), lambda_id, vars);
   if (s != SCHEME_OK || scheme_is_false(name))
     return s != SCHEME_OK ? s : kcons(c, fn, inits, out);
-  /* ((letrec ((name (lambda vars body ...))) name) init ...) */
-  scheme_value letrec_id, binding, loop;
+  /*
+   * (let ((temp init) ...)
+   *   (letrec ((name (lambda vars body ...))) (name temp ...)))
+   * The call of name is in sight, so that it may become a loop.
+   */
+  scheme_value letrec_id, let_id, binding, call, *items = NULL;
+  scheme_value temps = scheme_empty_list(), bindings = scheme_empty_list();
+  size_t n = 0;
   s = core(c, KEY_LETREC, &letrec_id);
+  if (s == SCHEME_OK)
+    s = core(c, KEY_LET, &let_id);
+  if (s == SCHEME_OK)
+    s = list_items(inits, &items, &n);
+  for (size_t k = n; s == SCHEME_OK && k-- > 0;) {
+    scheme_value temp, pair;
+    s = core_named(c, "temp", &temp);
+    if (s == SCHEME_OK)
+      s = kcons(c, temp, temps, &temps);
+    if (s == SCHEME_OK)
+      s = LIST(c, &pair, temp, items[k]);
+    if (s == SCHEME_OK)
+      s = kcons(c, pair, bindings, &bindings);
+  }
+  free(items);
+  if (s == SCHEME_OK)
+    s = kcons(c, name, temps, &call);
   if (s == SCHEME_OK)
     s = LIST(c, &binding, name, fn);
   if (s == SCHEME_OK)
     s = LIST(c, &binding, binding);
   if (s == SCHEME_OK)
-    s = LIST(c, &loop, letrec_id, binding, name);
-  return s != SCHEME_OK ? s : kcons(c, loop, inits, out);
+    s = LIST(c, &call, letrec_id, binding, call);
+  return s != SCHEME_OK ? s : LIST(c, out, let_id, bindings, call);
 }
 
 static scheme_status rewrite_let_star(compiler *c, const parse_task *t,
@@ -2855,6 +2878,238 @@ static scheme_status parse(compiler *c, scheme_value form,
   return s;
 }
 
+/* Analysis. */
+
+bool scheme__compiler_optimizes = true;
+
+/* Whether a call applies a lambda expression to as many arguments. */
+static bool is_let(const node *n) {
+  const node *f = n->items[0];
+  return f->kind == NODE_LAMBDA && !f->lambda->rest &&
+         f->lambda->params == n->count - 1;
+}
+
+/*
+ * Whether a lambda may be a loop: the value of a definition that is never
+ * assigned and that the program only calls. Its one call from outside runs
+ * its body in place, and its calls in tail position of that body jump back.
+ */
+static bool may_loop(const lambda *l) {
+  return scheme__compiler_optimizes && l->self != NULL && !l->self->not_loop &&
+         !l->rest;
+}
+
+typedef struct {
+  node *node;
+  lambda *scope; /* the innermost lambda around it */
+  /* The outermost closure or loop whose result it gives, or NULL. */
+  lambda *tail_upto;
+} analysis_task;
+
+typedef struct {
+  analysis_task *tasks;
+  size_t count;
+  size_t cap;
+  bool demoted; /* a lambda turned out not to be a loop */
+} analysis;
+
+static scheme_status push_analysis(analysis *a, node *n, lambda *scope,
+                                   lambda *tail_upto) {
+  if (n == NULL)
+    return SCHEME_OK;
+  if (a->count == a->cap &&
+      !grow((void **)&a->tasks, &a->cap, sizeof(*a->tasks), 64))
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  a->tasks[a->count++] = (analysis_task){n, scope, tail_upto};
+  return SCHEME_OK;
+}
+
+static void demote(analysis *a, binding *b) {
+  b->not_loop = true;
+  a->demoted = true;
+}
+
+/* Whether the position is within the body of l, in tail position. */
+static bool is_tail_of(const analysis_task *t, const lambda *l) {
+  if (t->tail_upto == NULL)
+    return false;
+  for (const lambda *s = t->scope; s != NULL; s = s->parent) {
+    if (s == l)
+      return true;
+    if (s == t->tail_upto || s->home == s)
+      return false;
+  }
+  return false;
+}
+
+static bool is_within(const lambda *scope, const lambda *l) {
+  for (; scope != NULL; scope = scope->parent) {
+    if (scope == l)
+      return true;
+  }
+  return false;
+}
+
+/*
+ * Notes that a closure refers to b. The closures between it and the one
+ * that runs the body of b's lambda keep b among their free variables.
+ */
+static scheme_status refer(lambda *scope, binding *b) {
+  lambda *home = b->owner->home;
+  bool crosses =
+      scheme__compiler_optimizes ? scope->home != home : scope != b->owner;
+  if (crosses)
+    b->captured = true;
+  for (lambda *l = scope->home; l != home; l = l->parent->home) {
+    for (size_t k = 0; k < l->free_count; k++) {
+      /* The closures further out have it as well. */
+      if (l->free[k] == b)
+        return SCHEME_OK;
+    }
+    if (l->free_count == l->free_cap &&
+        !grow((void **)&l->free, &l->free_cap, sizeof(*l->free), 4))
+      return SCHEME_ERROR_OUT_OF_MEMORY;
+    l->free[l->free_count++] = b;
+  }
+  return SCHEME_OK;
+}
+
+/* A call of a variable that may name a loop. */
+static scheme_status analyze_loop_call(analysis *a, const analysis_task *t) {
+  node *n = t->node;
+  binding *b = n->items[0]->binding;
+  lambda *l = b->value;
+  if (n->count - 1 != l->params) {
+    demote(a, b);
+  } else if (is_tail_of(t, l)) {
+    n->loop = LOOP_JUMP;
+  } else if (!l->entered && t->scope->home == b->owner->home &&
+             !is_within(t->scope, l)) {
+    n->loop = LOOP_ENTER;
+    l->entered = true;
+    l->home = t->scope->home;
+  } else {
+    demote(a, b);
+  }
+  scheme_status s = SCHEME_OK;
+  if (n->loop == LOOP_NONE) {
+    for (size_t k = n->count; s == SCHEME_OK && k-- > 0;)
+      s = push_analysis(a, n->items[k], t->scope, NULL);
+    return s;
+  }
+  n->lambda = l;
+  if (n->loop == LOOP_ENTER)
+    s = push_analysis(a, l->body, l, t->tail_upto != NULL ? t->tail_upto : l);
+  for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
+    s = push_analysis(a, n->items[k], t->scope, NULL);
+  return s;
+}
+
+/* One pass of analyze(), in the order of evaluation. */
+static scheme_status analyze_pass(analysis *a, lambda *top) {
+  top->home = top;
+  scheme_status s = push_analysis(a, top->body, top, top);
+  while (s == SCHEME_OK && a->count > 0) {
+    analysis_task t = a->tasks[--a->count];
+    node *n = t.node;
+    n->self = false;
+    n->loop = LOOP_NONE;
+    switch (n->kind) {
+    case NODE_LOCAL: {
+      binding *b = n->binding;
+      if (b->value != NULL && may_loop(b->value))
+        demote(a, b);
+      else if (scheme__compiler_optimizes && t.scope->home->self == b &&
+               !b->assigned)
+        n->self = true;
+      else
+        s = refer(t.scope, b);
+      continue;
+    }
+    case NODE_SET_LOCAL: {
+      binding *b = n->binding;
+      if (b->defined && !b->assigned && n->items[0]->kind == NODE_LAMBDA) {
+        b->value = n->items[0]->lambda;
+        b->value->self = b;
+      }
+      s = refer(t.scope, b);
+      /* The body of a loop is analyzed where it is entered. */
+      if (s == SCHEME_OK && (b->value == NULL || !may_loop(b->value)))
+        s = push_analysis(a, n->items[0], t.scope, NULL);
+      continue;
+    }
+    case NODE_LAMBDA:
+      n->lambda->home = n->lambda;
+      s = push_analysis(a, n->lambda->body, n->lambda, n->lambda);
+      continue;
+    case NODE_IF:
+      for (size_t k = 3; s == SCHEME_OK && k-- > 1;)
+        s = push_analysis(a, n->items[k], t.scope, t.tail_upto);
+      if (s == SCHEME_OK)
+        s = push_analysis(a, n->items[0], t.scope, NULL);
+      continue;
+    case NODE_SEQUENCE:
+      for (size_t k = n->count; s == SCHEME_OK && k-- > 0;)
+        s = push_analysis(a, n->items[k], t.scope,
+                          k + 1 == n->count ? t.tail_upto : NULL);
+      continue;
+    case NODE_CALL: {
+      node *f = n->items[0];
+      if (is_let(n)) {
+        lambda *l = f->lambda;
+        l->home = t.scope->home;
+        s = push_analysis(a, l->body, l, t.tail_upto);
+        for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
+          s = push_analysis(a, n->items[k], t.scope, NULL);
+        continue;
+      }
+      if (f->kind == NODE_LOCAL && f->binding->value != NULL &&
+          may_loop(f->binding->value)) {
+        s = analyze_loop_call(a, &t);
+        continue;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+    for (size_t k = n->count; s == SCHEME_OK && k-- > 0;)
+      s = push_analysis(a, n->items[k], t.scope, NULL);
+  }
+  return s;
+}
+
+/*
+ * Finds the free variables of each closure, the variables that closures
+ * capture, and the loops. A lambda called in place runs in the closure
+ * around it, and so does a loop. Within the value of a definition that is
+ * never assigned, the variable refers to the running closure. Passes repeat
+ * until none finds that a lambda it took for a loop is none.
+ */
+static scheme_status analyze(compiler *c, lambda *top) {
+  analysis a = {NULL, 0, 0, true};
+  scheme_status s = SCHEME_OK;
+  while (s == SCHEME_OK && a.demoted) {
+    a.demoted = false;
+    a.count = 0;
+    for (lambda *l = c->lambdas; l != NULL; l = l->next_allocated) {
+      l->free_count = 0;
+      l->entered = false;
+      l->home = NULL;
+      for (binding *b = l->bindings; b != NULL; b = b->next)
+        b->captured = false;
+    }
+    s = analyze_pass(&a, top);
+    for (lambda *l = c->lambdas; s == SCHEME_OK && l != NULL;
+         l = l->next_allocated) {
+      if (may_loop(l) && !l->entered)
+        demote(&a, l->self);
+    }
+  }
+  free(a.tasks);
+  return s;
+}
+
 /* Code generation. */
 
 static scheme_status new_builder(compiler *c, lambda *l, builder **out) {
@@ -3048,20 +3303,34 @@ static scheme_status push_gen(compiler *c, gen_kind kind, node *n, builder *b,
   return SCHEME_OK;
 }
 
-/* Whether a call applies a lambda expression to as many arguments. */
-static bool is_let(const node *n) {
-  const node *f = n->items[0];
-  return f->kind == NODE_LAMBDA && !f->lambda->rest &&
-         f->lambda->params == n->count - 1;
+/*
+ * Moves the arguments into the slots of l's variables from first on, and
+ * boxes the variables that need it. The other slots hold no value yet:
+ * entering a frame, also by a call of the procedure to itself, clears all
+ * of them; within a loop, they are cleared here.
+ */
+static scheme_status bind_variables(builder *b, const lambda *l, size_t first) {
+  size_t params = l->params;
+  scheme_status s = SCHEME_OK;
+  for (size_t k = params; s == SCHEME_OK && k-- > 0;)
+    s = emit(b, SCHEME__OP_SET_LOCAL, first + k, -1);
+  for (binding *v = l->bindings; v != NULL && s == SCHEME_OK; v = v->next) {
+    if (!scheme_is_false(v->macro))
+      continue;
+    bool param = v->slot < first + params;
+    if (is_boxed(v))
+      s = emit(b, param ? SCHEME__OP_BOX_LOCAL : SCHEME__OP_NEW_BOX, v->slot,
+               0);
+    else if (!param && b->loops > 0 && v->defined &&
+             (v->value == NULL || !may_loop(v->value)))
+      s = emit(b, SCHEME__OP_CLEAR_LOCAL, v->slot, 0);
+  }
+  return s;
 }
 
-/*
- * Generates a call of a lambda expression without a closure: its variables
- * become slots of the frame it is called in, which runs its body.
- */
-static scheme_status gen_let_start(compiler *c, node *n, builder *b,
-                                   context ctx) {
-  lambda *l = n->items[0]->lambda, *frame = b->lambda;
+/* Gives l's variables slots of the frame from n->jump on. */
+static scheme_status place_variables(node *n, builder *b, lambda *l) {
+  lambda *frame = b->lambda;
   size_t first = frame->slots;
   if (l->slots > SCHEME__OPERAND_MAX - first)
     return SCHEME_ERROR_RESTRICTION;
@@ -3073,36 +3342,53 @@ static scheme_status gen_let_start(compiler *c, node *n, builder *b,
   }
   frame->slots += l->slots;
   n->jump = first;
-  scheme_status s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx, NULL);
+  return SCHEME_OK;
+}
+
+/*
+ * Generates the call that enters a loop: its variables become slots of the
+ * frame, and its body runs in place, in the context of the call.
+ */
+static scheme_status gen_loop_start(compiler *c, node *n, builder *b,
+                                    context ctx) {
+  lambda *l = n->lambda;
+  scheme_status s = place_variables(n, b, l);
   if (s == SCHEME_OK)
-    s = push_gen(c, GEN_LET_BIND, n, b, ctx, NULL);
+    s = push_gen(c, GEN_LOOP_END, n, b, ctx, NULL);
+  if (s == SCHEME_OK)
+    s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx, NULL);
+  if (s == SCHEME_OK)
+    s = push_gen(c, GEN_LOOP_HEAD, n, b, ctx, NULL);
   for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
     s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE, NULL);
   return s;
 }
 
-/*
- * Moves the arguments into the slots and boxes the variables that need it.
- * The other slots hold no value yet: entering a frame, also by a call of
- * the procedure to itself, clears all of them.
- */
-static scheme_status gen_let_bind(const gen_task *t) {
-  node *n = t->node;
+/* A jump back to the head of a loop, with the arguments on the stack. */
+static scheme_status gen_loop_jump(const gen_task *t) {
   builder *b = t->builder;
+  lambda *l = t->node->lambda;
+  scheme_status s = emit(b, SCHEME__OP_LOOP, l->head, -(long)l->params);
+  /* What follows is not reached, but counts on the value. */
+  if (s == SCHEME_OK && t->context == CONTEXT_VALUE)
+    b->depth++;
+  return s;
+}
+
+/*
+ * Generates a call of a lambda expression without a closure: its variables
+ * become slots of the frame it is called in, which runs its body.
+ */
+static scheme_status gen_let_start(compiler *c, node *n, builder *b,
+                                   context ctx) {
   lambda *l = n->items[0]->lambda;
-  size_t first = n->jump, params = l->params;
-  scheme_status s = SCHEME_OK;
-  for (size_t k = params; s == SCHEME_OK && k-- > 0;)
-    s = emit(b, SCHEME__OP_SET_LOCAL, first + k, -1);
-  for (binding *v = l->bindings; v != NULL && s == SCHEME_OK; v = v->next) {
-    if (!scheme_is_false(v->macro))
-      continue;
-    if (is_boxed(v))
-      s = emit(b,
-               v->slot < first + params ? SCHEME__OP_BOX_LOCAL
-                                        : SCHEME__OP_NEW_BOX,
-               v->slot, 0);
-  }
+  scheme_status s = place_variables(n, b, l);
+  if (s == SCHEME_OK)
+    s = push_gen(c, GEN_EXPRESSION, l->body, b, ctx, NULL);
+  if (s == SCHEME_OK)
+    s = push_gen(c, GEN_LET_BIND, n, b, ctx, NULL);
+  for (size_t k = n->count; s == SCHEME_OK && k-- > 1;)
+    s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE, NULL);
   return s;
 }
 
@@ -3184,7 +3470,10 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     s = emit_constant(b, n->value);
     return s != SCHEME_OK ? s : finish(b, ctx);
   case NODE_LOCAL:
-    s = emit_load(b, n->binding, n->position);
+    if (n->self)
+      s = ctx == CONTEXT_EFFECT ? SCHEME_OK : emit(b, SCHEME__OP_SELF, 0, 1);
+    else
+      s = emit_load(b, n->binding, n->position);
     return s != SCHEME_OK ? s : finish(b, ctx);
   case NODE_GLOBAL: {
     size_t k;
@@ -3195,6 +3484,9 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     return finish(b, ctx);
   }
   case NODE_SET_LOCAL:
+    /* A loop needs no closure. */
+    if (n->binding->value != NULL && may_loop(n->binding->value))
+      return finish_unspecified(b, ctx);
     if (is_boxed(n->binding) && (s = emit_location(b, n->binding)) != SCHEME_OK)
       return s;
     /* Fall through. */
@@ -3225,6 +3517,18 @@ static scheme_status gen_expression(compiler *c, const gen_task *t) {
     }
     return SCHEME_OK;
   case NODE_CALL:
+    if (n->loop == LOOP_ENTER)
+      return gen_loop_start(c, n, b, ctx);
+    if (n->loop == LOOP_JUMP) {
+      if ((s = push_gen(c, GEN_LOOP_JUMP, n, b, ctx, NULL)) != SCHEME_OK)
+        return s;
+      for (size_t k = n->count; k-- > 1;) {
+        if ((s = push_gen(c, GEN_EXPRESSION, n->items[k], b, CONTEXT_VALUE,
+                          NULL)) != SCHEME_OK)
+          return s;
+      }
+      return SCHEME_OK;
+    }
     if (is_let(n))
       return gen_let_start(c, n, b, ctx);
     if (inline_op(n) >= 0) {
@@ -3347,7 +3651,18 @@ static scheme_status gen_step(compiler *c, const gen_task *t) {
     return finish(b, t->context);
   }
   case GEN_LET_BIND:
-    return gen_let_bind(t);
+    return bind_variables(b, n->items[0]->lambda, n->jump);
+  case GEN_LOOP_HEAD:
+    b->loops++;
+    if ((s = emit(b, SCHEME__OP_ITERATE, 0, 0)) != SCHEME_OK)
+      return s;
+    n->lambda->head = b->length;
+    return bind_variables(b, n->lambda, n->jump);
+  case GEN_LOOP_END:
+    b->loops--;
+    return SCHEME_OK;
+  case GEN_LOOP_JUMP:
+    return gen_loop_jump(t);
   case GEN_LAMBDA_DONE:
     return gen_lambda_done(c, t);
   }
@@ -3424,6 +3739,8 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
       scheme_source_map_find(map, form, &position);
     s = parse(&c, form, position, top);
   }
+  if (s == SCHEME_OK)
+    s = analyze(&c, top);
   if (s == SCHEME_OK)
     s = generate(&c, top, out);
   if (s != SCHEME_OK && scheme__environment_find(

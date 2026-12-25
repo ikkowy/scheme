@@ -79,7 +79,7 @@ struct scheme_vm {
   char message[256];
   bool running;
   bool exiting; /* the stop is an exit */
-  size_t fuel;  /* closure entries left; SIZE_MAX means no limit */
+  size_t fuel;  /* closure entries and iterations left; SIZE_MAX: no limit */
 };
 
 static const scheme_lexer_position NO_POSITION = {0, 0};
@@ -770,8 +770,26 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
     case SCHEME__OP_SET_LOCAL:
       stack[fp + 1 + a] = stack[--sp];
       break;
+    case SCHEME__OP_ITERATE:
+    case SCHEME__OP_LOOP:
+      if (vm->fuel != SIZE_MAX) {
+        if (vm->fuel == 0) {
+          SAVE();
+          return SCHEME_ERROR_RESTRICTION;
+        }
+        vm->fuel--;
+      }
+      if (op == SCHEME__OP_LOOP)
+        pc = a;
+      break;
+    case SCHEME__OP_CLEAR_LOCAL:
+      stack[fp + 1 + a] = scheme__unassigned();
+      break;
     case SCHEME__OP_FREE:
       PUSH(scheme__closure_of(vm->regs[REG_CLOSURE])->free[a]);
+      break;
+    case SCHEME__OP_SELF:
+      PUSH(vm->regs[REG_CLOSURE]);
       break;
     case SCHEME__OP_BOX_LOCAL:
     case SCHEME__OP_NEW_BOX: {

@@ -24,8 +24,12 @@ typedef enum {
   SCHEME__OP_LOCAL_CHECKED,
   /* Pop into slot A. */
   SCHEME__OP_SET_LOCAL,
+  /* Make slot A hold no value. */
+  SCHEME__OP_CLEAR_LOCAL,
   /* Push free variable A of the running closure. */
   SCHEME__OP_FREE,
+  /* Push the running closure. */
+  SCHEME__OP_SELF,
   /* Put the value of slot A into a new box in its place. */
   SCHEME__OP_BOX_LOCAL,
   /* Put a new box holding no value yet into slot A. */
@@ -44,6 +48,11 @@ typedef enum {
   SCHEME__OP_POP,
   /* Continue at instruction A. */
   SCHEME__OP_JUMP,
+  /* Enter a loop, which takes fuel like a call. */
+  SCHEME__OP_ITERATE,
+  /* Continue at instruction A, the next iteration of a loop: ITERATE and
+   * JUMP in one. */
+  SCHEME__OP_LOOP,
   /* Pop, and continue at instruction A if the value is false. */
   SCHEME__OP_JUMP_IF_FALSE,
   /* Pop B free variables and push a closure of code A over them. */
