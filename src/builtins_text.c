@@ -306,51 +306,27 @@ PRIMITIVE(p_string_foldcase) {
   return string_case(vm, args, unicode_foldcase_utf8, result);
 }
 
-/* Characters [start, end) of a string as a new string. */
-static scheme_status substring(scheme_vm *vm, scheme_value s, size_t start,
-                               size_t end, scheme_value *result) {
-  size_t n = end - start;
-  unicode_codepoint *cps = malloc((n > 0 ? n : 1) * sizeof(*cps));
-  if (cps == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
-  for (size_t k = 0; k < n; k++)
-    cps[k] = scheme_string_ref(s, start + k);
-  scheme_status st = out_of_memory_unless(
-      scheme_make_string_codepoints(scheme__vm_gc(vm), cps, n, result));
-  free(cps);
-  return st;
-}
-
 PRIMITIVE(p_string_copy) {
   size_t start, end;
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
   if (s == SCHEME_OK)
     s = scheme__range(vm, args, argc, 1, scheme_string_length(args[0]), &start,
                       &end);
-  return s != SCHEME_OK ? s : substring(vm, args[0], start, end, result);
+  if (s != SCHEME_OK)
+    return s;
+  return out_of_memory_unless(
+      scheme_substring(scheme__vm_gc(vm), args[0], start, end, result));
 }
 
 PRIMITIVE(p_substring) { return p_string_copy(vm, args, argc, result); }
 
 PRIMITIVE(p_string_append) {
-  size_t total = 0;
   for (size_t k = 0; k < argc; k++) {
     if (!scheme_is_string(args[k]))
       return scheme__vm_bad_argument(vm, k, SCHEME_ERROR_WRONG_TYPE);
-    total += scheme_string_length(args[k]);
   }
-  unicode_codepoint *cps = malloc((total > 0 ? total : 1) * sizeof(*cps));
-  if (cps == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
-  size_t i = 0;
-  for (size_t k = 0; k < argc; k++) {
-    for (size_t j = 0; j < scheme_string_length(args[k]); j++)
-      cps[i++] = scheme_string_ref(args[k], j);
-  }
-  scheme_status s = out_of_memory_unless(
-      scheme_make_string_codepoints(scheme__vm_gc(vm), cps, total, result));
-  free(cps);
-  return s;
+  return out_of_memory_unless(
+      scheme__string_append(scheme__vm_gc(vm), args, argc, result));
 }
 
 PRIMITIVE(p_string_to_list) {

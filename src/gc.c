@@ -79,6 +79,8 @@ typedef struct {
 struct scheme_gc {
   scheme__gc_head head; /* must come first */
   space eden;
+  /* Where head.bump stood when the counters last took it in. */
+  uint8_t *mark;
   space survivors;
   space old;
   object_array pinned;
@@ -99,11 +101,6 @@ struct scheme_gc {
   unsigned inhibit;
   bool collecting;
   bool major;
-  /*
-   * Movable objects copied by the running major collection have this as
-   * their mark, all others the opposite.
-   */
-  bool color;
   /* Children are checked for missing barriers instead of copied. */
   bool checking;
   bool check_failed;
@@ -342,7 +339,7 @@ static scheme__object *copy(scheme_gc *gc, scheme__object *obj) {
   memcpy(new, obj, size);
   new->old = promote;
   new->remembered = false;
-  new->marked = gc->color;
+  new->marked = gc->head.color;
   new->gc = (uint8_t)((promote ? 0 : FLAG_SURVIVOR) | FLAG_FRESH);
   obj->type = TYPE_FORWARD;
   *forward_slot(obj) = new;
@@ -365,7 +362,8 @@ static scheme_value evacuate(scheme_gc *gc, scheme_value v) {
     }
     return v;
   }
-  if (gc->major ? obj->marked == gc->color : (obj->gc & FLAG_FRESH) || obj->old)
+  if (gc->major ? obj->marked == gc->head.color
+                : (obj->gc & FLAG_FRESH) || obj->old)
     return v;
   return scheme__value_of(copy(gc, obj));
 }
@@ -642,15 +640,53 @@ static void adapt_nursery(scheme_gc *gc, size_t young) {
     gc->nursery_size /= 2;
 }
 
+/* Takes the objects carved inline into the counters of eden. */
+static void flush(scheme_gc *gc) {
+  size_t bytes = (size_t)(gc->head.bump - gc->mark);
+  if (bytes == 0)
+    return;
+  gc->eden.last->used += bytes;
+  gc->eden.bytes += bytes;
+  gc->eden.count += gc->head.bumped;
+  gc->allocated += bytes;
+  gc->young_bytes += bytes;
+  gc->object_count += gc->head.bumped;
+  gc->head.bumped = 0;
+  gc->mark = gc->head.bump;
+}
+
+/* Lets inline allocation go on in eden, as far as the nursery allows. */
+static void refresh(scheme_gc *gc) {
+  chunk *c = gc->eden.last;
+  if (c == NULL) {
+    gc->head.bump = gc->head.limit = gc->mark = NULL;
+    return;
+  }
+  size_t room = c->size - c->used;
+  size_t budget = gc->young_bytes < gc->nursery_size
+                      ? gc->nursery_size - gc->young_bytes
+                      : 0;
+  /* In the stress mode every allocation goes the slow way, which counts. */
+  if (gc->stress > 0)
+    room = 0;
+  gc->head.bump = gc->mark = (uint8_t *)at(c, c->used);
+  gc->head.limit = gc->head.bump + (room < budget ? room : budget);
+}
+
 static void collect(scheme_gc *gc, bool major) {
   if (gc->inhibit > 0 || gc->collecting)
     return;
+  flush(gc);
   gc->collecting = true;
   major = major || gc->remembered_lost;
   assert(major || scheme__gc_check_barriers(gc));
   gc->major = major;
+  /*
+   * Movable objects copied by a major collection get the new color as their
+   * mark, so that it tells them from those yet to be copied.
+   */
   if (major)
-    gc->color = !gc->color;
+    gc->head.color = !gc->head.color;
   gc->copied_bytes = gc->copied_count = 0;
   if (!reserve(&gc->old_owners, gc->young_owners.len))
     fail("collecting");
@@ -713,6 +749,7 @@ static void collect(scheme_gc *gc, bool major) {
   gc->young_bytes = 0;
   gc->major = false;
   gc->collecting = false;
+  refresh(gc);
 }
 
 void scheme_gc_collect(scheme_gc *gc) { collect(gc, true); }
@@ -776,13 +813,17 @@ static scheme__object *allocate_pinned(scheme_gc *gc, scheme_type type,
 scheme__object *scheme__gc_allocate_pinned(scheme_gc *gc, scheme_type type,
                                            size_t size) {
   assert(size >= sizeof(scheme__object));
-  return allocate_pinned(gc, type, size);
+  flush(gc);
+  scheme__object *obj = allocate_pinned(gc, type, size);
+  refresh(gc);
+  return obj;
 }
 
 static scheme__object *finish(scheme_gc *gc, scheme__object *obj,
                               scheme_type type, size_t size) {
+  assert(obj != NULL);
   init_header(obj, type, size, 0);
-  obj->marked = gc->color;
+  obj->marked = gc->head.color;
   if (owns_buffers(type))
     gc->young_owners.items[gc->young_owners.len++] = obj;
   gc->allocated += size;
@@ -797,8 +838,12 @@ scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
   if (obj != NULL)
     return obj;
   assert(size >= sizeof(scheme__object));
-  if (size > LARGE_OBJECT || is_pinned_type(type))
-    return allocate_pinned(gc, type, size);
+  flush(gc);
+  if (size > LARGE_OBJECT || is_pinned_type(type)) {
+    obj = allocate_pinned(gc, type, size);
+    refresh(gc);
+    return obj;
+  }
   size = movable_size(size);
   make_room(gc, size);
   for (int attempt = 0; attempt < 2 && obj == NULL; attempt++) {
@@ -813,39 +858,47 @@ scheme__object *scheme_gc_allocate(scheme_gc *gc, scheme_type type,
     if (obj == NULL && add_chunk(&gc->eden, gc->nursery_size))
       obj = take(&gc->eden, size);
   }
-  return obj != NULL ? finish(gc, obj, type, size) : NULL;
+  if (obj != NULL)
+    finish(gc, obj, type, size);
+  refresh(gc);
+  return obj;
 }
 
 scheme__object *scheme__gc_allocate_quick(scheme_gc *gc, scheme_type type,
                                           size_t size) {
   assert(size >= sizeof(scheme__object));
   size = movable_size(size);
-  if (gc->stress > 0 || size > LARGE_OBJECT || is_pinned_type(type) ||
-      (owns_buffers(type) && gc->young_owners.len == gc->young_owners.cap) ||
-      size > gc->nursery_size - gc->young_bytes ||
-      gc->young_bytes > gc->nursery_size)
+  bool owner = owns_buffers(type);
+  if (size > LARGE_OBJECT || is_pinned_type(type) ||
+      (owner && gc->young_owners.len == gc->young_owners.cap))
     return NULL;
-  scheme__object *obj = take(&gc->eden, size);
-  return obj != NULL ? finish(gc, obj, type, size) : NULL;
+  scheme__object *obj = scheme__gc_bump(gc, type, size);
+  if (obj != NULL && owner)
+    gc->young_owners.items[gc->young_owners.len++] = obj;
+  return obj;
 }
 
 void *scheme__gc_malloc(scheme_gc *gc, size_t size) {
+  flush(gc);
   make_room(gc, size);
   void *buffer = malloc(size);
   if (buffer == NULL) {
     collect(gc, true);
     buffer = malloc(size);
-    if (buffer == NULL)
-      return NULL;
   }
-  gc->allocated += size;
-  gc->young_bytes += size;
+  if (buffer != NULL) {
+    gc->allocated += size;
+    gc->young_bytes += size;
+  }
+  refresh(gc);
   return buffer;
 }
 
 void scheme__gc_account(scheme_gc *gc, size_t size) {
+  flush(gc);
   gc->allocated += size;
   gc->young_bytes += size;
+  refresh(gc);
 }
 
 void scheme__gc_release(scheme_gc *gc, void *buffer, size_t size) {
@@ -891,7 +944,7 @@ scheme_gc *scheme_gc_new(void) {
 #ifndef NDEBUG
   const char *stress = getenv("SCHEME_GC_STRESS");
   if (stress != NULL)
-    gc->stress = strtoul(stress, NULL, 10);
+    scheme__gc_set_stress(gc, strtoul(stress, NULL, 10));
 #endif
   return gc;
 }
@@ -923,9 +976,13 @@ void scheme_gc_free(scheme_gc *gc) {
 
 scheme__symbol_table *scheme__gc_symbols(scheme_gc *gc) { return &gc->symbols; }
 
-size_t scheme_gc_object_count(const scheme_gc *gc) { return gc->object_count; }
+size_t scheme_gc_object_count(const scheme_gc *gc) {
+  return gc->object_count + gc->head.bumped;
+}
 
-size_t scheme_gc_allocated_bytes(const scheme_gc *gc) { return gc->allocated; }
+size_t scheme_gc_allocated_bytes(const scheme_gc *gc) {
+  return gc->allocated + (size_t)(gc->head.bump - gc->mark);
+}
 
 void scheme__gc_add_weak_map(scheme_gc *gc, scheme__gc_weak_map *w,
                              idmap **map) {
@@ -958,13 +1015,16 @@ void scheme__gc_set_gray_limit(scheme_gc *gc, size_t limit) {
 }
 
 void scheme__gc_set_stress(scheme_gc *gc, size_t every) {
+  flush(gc);
   gc->stress = every;
   gc->stress_count = 0;
+  refresh(gc);
 }
 
 size_t scheme__gc_nursery_size(const scheme_gc *gc) { return gc->nursery_size; }
 
 void scheme__gc_set_nursery_size(scheme_gc *gc, size_t bytes) {
+  flush(gc);
   gc->base_nursery_size = bytes;
   gc->nursery_size = bytes;
   gc->major_threshold = bytes * MIN_MAJOR_NURSERIES;
@@ -973,4 +1033,5 @@ void scheme__gc_set_nursery_size(scheme_gc *gc, size_t bytes) {
     gc->eden = (space){0};
     renew_eden(gc, old);
   }
+  refresh(gc);
 }

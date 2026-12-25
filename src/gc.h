@@ -51,11 +51,6 @@ typedef struct scheme__gc_root {
 #define SCHEME_GC_UNPROTECT(gc, var)                                           \
   scheme__gc_pop_root((gc), &scheme__root_##var)
 
-/* The start of struct scheme_gc, for the inline functions below. */
-typedef struct {
-  scheme__gc_root *roots;
-} scheme__gc_head;
-
 static inline void scheme__gc_push_root(scheme_gc *gc, scheme__gc_root *root) {
   scheme__gc_head *head = (scheme__gc_head *)gc;
   root->prev = head->roots;

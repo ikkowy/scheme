@@ -1550,38 +1550,42 @@ static void test_deep_requirements(void) {
 
 /* Inline instructions must agree with calling the procedures. */
 static void test_inline(void) {
-  EVAL("(define values-to-try"
-       " (list 0 1 -1 7 4611686018427387903 -4611686018427387904"
-       " 3037000499 3037000500 -3037000500 0.0 -0.0 1.5 -2.5 +inf.0"
-       " -inf.0 +nan.0 1/2 (expt 2 70) 1+2i 'a \"s\" '(1 . 2) '()"
-       " (vector 1 2) #(3) #f))"
-       "(define (outcome thunk)"
-       " (guard (e ((error-object? e)"
-       " (list 'error (error-object-message e)"
-       " (error-object-irritants e))))"
-       " (thunk)))"
-       "(define-syntax mismatches"
-       " (syntax-rules ()"
-       " ((_ (op ...) (unary ...))"
-       " (let ((bad '()))"
-       " (for-each"
-       " (lambda (a)"
-       " (for-each"
-       " (lambda (b)"
-       " (unless (equal? (outcome (lambda () (op a b)))"
-       " (outcome (lambda () (apply op (list a b)))))"
-       " (set! bad (cons (list 'op a b) bad)))"
-       " ...)"
-       " values-to-try)"
-       " (unless (equal? (outcome (lambda () (unary a)))"
-       " (outcome (lambda () (apply unary (list a)))))"
-       " (set! bad (cons (list 'unary a) bad)))"
-       " ...)"
-       " values-to-try)"
-       " bad))))"
-       "(mismatches (+ - * = < > <= >= cons eq? vector-ref)"
-       " (zero? car cdr null? pair? not))",
-       "()");
+  EVAL(
+      "(define values-to-try"
+      " (list 0 1 -1 7 4611686018427387903 -4611686018427387904"
+      " 3037000499 3037000500 -3037000500 0.0 -0.0 1.5 -2.5 +inf.0"
+      " -inf.0 +nan.0 1/2 (expt 2 70) 1+2i 'a \"s\" '(1 . 2) '()"
+      " (vector 1 2) #(3) #f 1e300 -1e-300 4.9e-324 #\\a #\\b \"\" \"\\x3bb;x\""
+      " '((1 . 2) 3) '(1 2 3) car (lambda (x) x)))"
+      "(define (outcome thunk)"
+      " (guard (e ((error-object? e)"
+      " (list 'error (error-object-message e)"
+      " (error-object-irritants e))))"
+      " (thunk)))"
+      "(define-syntax mismatches"
+      " (syntax-rules ()"
+      " ((_ (op ...) (unary ...))"
+      " (let ((bad '()))"
+      " (for-each"
+      " (lambda (a)"
+      " (for-each"
+      " (lambda (b)"
+      " (unless (equal? (outcome (lambda () (op a b)))"
+      " (outcome (lambda () (apply op (list a b)))))"
+      " (set! bad (cons (list 'op a b) bad)))"
+      " ...)"
+      " values-to-try)"
+      " (unless (equal? (outcome (lambda () (unary a)))"
+      " (outcome (lambda () (apply unary (list a)))))"
+      " (set! bad (cons (list 'unary a) bad)))"
+      " ...)"
+      " values-to-try)"
+      " bad))))"
+      "(mismatches (+ - * / = < > <= >= cons eq? eqv? vector-ref string-ref"
+      " char=?)"
+      " (zero? car cdr null? pair? not caar cadr cdar cddr symbol? string?"
+      " vector? char? number? procedure? vector-length string-length))",
+      "()");
   /* As tests of conditionals, which jump at once. */
   EVAL("(define-syntax test-mismatches"
        " (syntax-rules ()"
@@ -1604,7 +1608,9 @@ static void test_inline(void) {
        " ...)"
        " values-to-try)"
        " bad))))"
-       "(test-mismatches (= < > <= >= eq?) (zero? null? pair? not))",
+       "(test-mismatches (= < > <= >= eq? eqv? char=?)"
+       " (zero? null? pair? not symbol? string? vector? char? number?"
+       " procedure?))",
        "()");
   /* With a constant second argument. */
   EVAL("(define-syntax constant-mismatches"
@@ -1651,6 +1657,19 @@ static void test_inline(void) {
        " (error \"vector-set!: wrong type of argument\" (a)))");
   EVAL("(set-all #(1 2) 0 'x)",
        "(error \"vector-set!: object is immutable\" (#(1 2)))");
+  EVAL("(define (set-both p)"
+       " (list (outcome (lambda () (set-car! p 1)))"
+       " (outcome (lambda () (set-cdr! p 2))) p))"
+       "(list (set-both (cons 'a 'b)) (set-both 'x) (set-both '(a . b)))",
+       "((#<unspecified> #<unspecified> (1 . 2))"
+       " ((error \"set-car!: wrong type of argument\" (x))"
+       " (error \"set-cdr!: wrong type of argument\" (x)) x)"
+       " ((error \"set-car!: object is immutable\" ((a . b)))"
+       " (error \"set-cdr!: object is immutable\" ((a . b))) (a . b)))");
+  EVAL("(define (second l) (cadr l)) (define saved cadr)"
+       "(set! cadr (lambda (l) 'replaced))"
+       "(let ((r (second '(1 2)))) (set! cadr saved) (list r (second '(1 2))))",
+       "(replaced 2)");
   EVAL("(+ -0.0 -0.0)", "-0.0");
   EVAL("(apply + '(-0.0 -0.0))", "-0.0");
   EVAL("(apply * '(-0.0))", "-0.0");

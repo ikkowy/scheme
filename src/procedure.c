@@ -132,7 +132,7 @@ bool scheme__make_continuation(scheme_gc *gc, const scheme_value *stack,
 
 bool scheme__make_box(scheme_gc *gc, scheme_value value, scheme_value *out) {
   scheme__box *b =
-      (scheme__box *)scheme__gc_allocate_quick(gc, SCHEME_TYPE_BOX, sizeof(*b));
+      (scheme__box *)scheme__gc_bump(gc, SCHEME_TYPE_BOX, sizeof(*b));
   if (b == NULL) {
     SCHEME_GC_PROTECT(gc, value);
     b = (scheme__box *)scheme_gc_allocate(gc, SCHEME_TYPE_BOX, sizeof(*b));

@@ -47,10 +47,41 @@ static inline bool scheme_is_string(scheme_value v) {
          scheme__object_of(v)->type == SCHEME_TYPE_STRING;
 }
 
-size_t scheme_string_length(scheme_value s);
+static inline size_t scheme_string_length(scheme_value s) {
+  assert(scheme_is_string(s));
+  return ((const scheme__string *)scheme__object_of(s))->length;
+}
 
 /** k must be less than the length. */
-unicode_codepoint scheme_string_ref(scheme_value s, size_t k);
+static inline unicode_codepoint scheme_string_ref(scheme_value s, size_t k) {
+  assert(scheme_is_string(s));
+  const scheme__string *str = (const scheme__string *)scheme__object_of(s);
+  assert(k < str->length);
+  switch (str->width) {
+  case 1:
+    return ((const uint8_t *)str->data)[k];
+  case 2:
+    return ((const uint16_t *)str->data)[k];
+  default:
+    return ((const uint32_t *)str->data)[k];
+  }
+}
+
+/**
+ * Copies characters [start, end) of s into a new string.
+ *
+ * @return false if memory is exhausted; *out is then unchanged.
+ */
+bool scheme_substring(scheme_gc *gc, scheme_value s, size_t start, size_t end,
+                      scheme_value *out);
+
+/**
+ * Concatenates count strings from an array of roots into a new string.
+ *
+ * @return false if memory is exhausted; *out is then unchanged.
+ */
+bool scheme__string_append(scheme_gc *gc, const scheme_value *strings,
+                           size_t count, scheme_value *out);
 
 /**
  * Stores cp at index k, which must be less than the length. The string must

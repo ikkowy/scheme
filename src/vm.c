@@ -438,6 +438,24 @@ static const struct {
     {"eq?", SCHEME__OP_EQ_P},
     {"vector-ref", SCHEME__OP_VECTOR_REF},
     {"vector-set!", SCHEME__OP_VECTOR_SET},
+    {"/", SCHEME__OP_DIVIDE},
+    {"caar", SCHEME__OP_CAAR},
+    {"cadr", SCHEME__OP_CADR},
+    {"cdar", SCHEME__OP_CDAR},
+    {"cddr", SCHEME__OP_CDDR},
+    {"set-car!", SCHEME__OP_SET_CAR},
+    {"set-cdr!", SCHEME__OP_SET_CDR},
+    {"eqv?", SCHEME__OP_EQV_P},
+    {"symbol?", SCHEME__OP_SYMBOL_P},
+    {"string?", SCHEME__OP_STRING_P},
+    {"vector?", SCHEME__OP_VECTOR_P},
+    {"char?", SCHEME__OP_CHAR_P},
+    {"number?", SCHEME__OP_NUMBER_P},
+    {"procedure?", SCHEME__OP_PROCEDURE_P},
+    {"vector-length", SCHEME__OP_VECTOR_LENGTH},
+    {"string-length", SCHEME__OP_STRING_LENGTH},
+    {"string-ref", SCHEME__OP_STRING_REF},
+    {"char=?", SCHEME__OP_CHAR_EQ},
 };
 
 /*
@@ -892,6 +910,14 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
     }
     case SCHEME__OP_MULTIPLY: {
       scheme_value x = stack[sp - 2], y = stack[sp - 1];
+      if (scheme_is_fixnum(x) && scheme_is_fixnum(y)) {
+        intptr_t i = scheme_fixnum_value(x);
+        intptr_t j = scheme_fixnum_value(y);
+        if (is_small(i) && is_small(j) && scheme_is_in_fixnum_range(i * j)) {
+          stack[--sp - 1] = scheme_make_fixnum(i * j);
+          break;
+        }
+      }
       if (scheme__is_immediate_flonum(x) && scheme__is_immediate_flonum(y) &&
           scheme__encode_flonum(scheme__decode_flonum(x) *
                                     scheme__decode_flonum(y),
@@ -978,10 +1004,125 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
       OUTCALL(inline_other(vm, a, op));
       break;
     }
-    case SCHEME__OP_ZERO_P:
-    case SCHEME__OP_CONS:
+    case SCHEME__OP_CONS: {
+      scheme__pair *p = (scheme__pair *)scheme__gc_bump(
+          vm->gc, SCHEME_TYPE_PAIR, sizeof(scheme__pair));
+      if (p != NULL) {
+        p->car = stack[sp - 2];
+        p->cdr = stack[sp - 1];
+        stack[--sp - 1] = scheme__value_of(&p->header);
+        break;
+      }
       OUTCALL(inline_other(vm, a, op));
       break;
+    }
+    case SCHEME__OP_ZERO_P:
+      OUTCALL(inline_other(vm, a, op));
+      break;
+    case SCHEME__OP_DIVIDE: {
+      scheme_value x = stack[sp - 2], y = stack[sp - 1];
+      if (scheme__is_immediate_flonum(x) && scheme__is_immediate_flonum(y) &&
+          scheme__encode_flonum(scheme__decode_flonum(x) /
+                                    scheme__decode_flonum(y),
+                                &stack[sp - 2])) {
+        sp--;
+        break;
+      }
+      OUTCALL(call_global(vm, a, 2));
+      break;
+    }
+    case SCHEME__OP_CAAR:
+    case SCHEME__OP_CADR:
+    case SCHEME__OP_CDAR:
+    case SCHEME__OP_CDDR: {
+      /* The second letter picks the first step. */
+      scheme_value x = stack[sp - 1];
+      bool first_car = op == SCHEME__OP_CAAR || op == SCHEME__OP_CDAR;
+      if (scheme_is_pair(x)) {
+        x = first_car ? scheme_car(x) : scheme_cdr(x);
+        if (scheme_is_pair(x)) {
+          bool car = op == SCHEME__OP_CAAR || op == SCHEME__OP_CADR;
+          stack[sp - 1] = car ? scheme_car(x) : scheme_cdr(x);
+          break;
+        }
+      }
+      OUTCALL(call_global(vm, a, 1));
+      break;
+    }
+    case SCHEME__OP_SET_CAR:
+    case SCHEME__OP_SET_CDR: {
+      scheme_value p = stack[sp - 2];
+      if (scheme_is_pair(p) && !scheme_is_immutable(p)) {
+        if (op == SCHEME__OP_SET_CAR)
+          scheme_set_car(vm->gc, p, stack[sp - 1]);
+        else
+          scheme_set_cdr(vm->gc, p, stack[sp - 1]);
+        stack[--sp - 1] = scheme_unspecified();
+        break;
+      }
+      OUTCALL(call_global(vm, a, 2));
+      break;
+    }
+    case SCHEME__OP_EQV_P:
+      GIVE_TRUTH(scheme__is_eqv(stack[sp - 2], stack[sp - 1]), 2);
+      break;
+    case SCHEME__OP_SYMBOL_P:
+      GIVE_TRUTH(scheme_is_symbol(stack[sp - 1]), 1);
+      break;
+    case SCHEME__OP_STRING_P:
+      GIVE_TRUTH(scheme_is_string(stack[sp - 1]), 1);
+      break;
+    case SCHEME__OP_VECTOR_P:
+      GIVE_TRUTH(scheme_is_vector(stack[sp - 1]), 1);
+      break;
+    case SCHEME__OP_CHAR_P:
+      GIVE_TRUTH(scheme_is_char(stack[sp - 1]), 1);
+      break;
+    case SCHEME__OP_NUMBER_P:
+      GIVE_TRUTH(scheme_is_number(stack[sp - 1]), 1);
+      break;
+    case SCHEME__OP_PROCEDURE_P:
+      GIVE_TRUTH(scheme_is_procedure(stack[sp - 1]), 1);
+      break;
+    case SCHEME__OP_VECTOR_LENGTH: {
+      scheme_value v = stack[sp - 1];
+      if (scheme_is_vector(v)) {
+        stack[sp - 1] = scheme_make_fixnum((intptr_t)scheme_vector_length(v));
+        break;
+      }
+      OUTCALL(call_global(vm, a, 1));
+      break;
+    }
+    case SCHEME__OP_STRING_LENGTH: {
+      scheme_value v = stack[sp - 1];
+      if (scheme_is_string(v)) {
+        stack[sp - 1] = scheme_make_fixnum((intptr_t)scheme_string_length(v));
+        break;
+      }
+      OUTCALL(call_global(vm, a, 1));
+      break;
+    }
+    case SCHEME__OP_STRING_REF: {
+      scheme_value v = stack[sp - 2], k = stack[sp - 1];
+      if (scheme_is_string(v) && scheme_is_fixnum(k) &&
+          scheme_fixnum_value(k) >= 0 &&
+          (size_t)scheme_fixnum_value(k) < scheme_string_length(v)) {
+        stack[--sp - 1] = scheme_make_char(
+            scheme_string_ref(v, (size_t)scheme_fixnum_value(k)));
+        break;
+      }
+      OUTCALL(call_global(vm, a, 2));
+      break;
+    }
+    case SCHEME__OP_CHAR_EQ: {
+      scheme_value x = stack[sp - 2], y = stack[sp - 1];
+      if (scheme_is_char(x) && scheme_is_char(y)) {
+        GIVE_TRUTH(scheme_is_eq(x, y), 2);
+        break;
+      }
+      OUTCALL(call_global(vm, a, 2));
+      break;
+    }
     case SCHEME__OP_ADD_K:
     case SCHEME__OP_SUBTRACT_K:
     case SCHEME__OP_MULTIPLY_K:

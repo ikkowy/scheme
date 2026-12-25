@@ -84,6 +84,24 @@ typedef enum {
   SCHEME__OP_EQ_P,
   SCHEME__OP_VECTOR_REF,
   SCHEME__OP_VECTOR_SET,
+  SCHEME__OP_DIVIDE,
+  SCHEME__OP_CAAR,
+  SCHEME__OP_CADR,
+  SCHEME__OP_CDAR,
+  SCHEME__OP_CDDR,
+  SCHEME__OP_SET_CAR,
+  SCHEME__OP_SET_CDR,
+  SCHEME__OP_EQV_P,
+  SCHEME__OP_SYMBOL_P,
+  SCHEME__OP_STRING_P,
+  SCHEME__OP_VECTOR_P,
+  SCHEME__OP_CHAR_P,
+  SCHEME__OP_NUMBER_P,
+  SCHEME__OP_PROCEDURE_P,
+  SCHEME__OP_VECTOR_LENGTH,
+  SCHEME__OP_STRING_LENGTH,
+  SCHEME__OP_STRING_REF,
+  SCHEME__OP_CHAR_EQ,
   /*
    * Like ADD to GREATER_EQ in this order, for a second argument that is
    * the constant in a third word C.
@@ -115,6 +133,18 @@ static inline size_t scheme__inline_argc(scheme__opcode op) {
   case SCHEME__OP_NULL_P:
   case SCHEME__OP_PAIR_P:
   case SCHEME__OP_NOT:
+  case SCHEME__OP_CAAR:
+  case SCHEME__OP_CADR:
+  case SCHEME__OP_CDAR:
+  case SCHEME__OP_CDDR:
+  case SCHEME__OP_SYMBOL_P:
+  case SCHEME__OP_STRING_P:
+  case SCHEME__OP_VECTOR_P:
+  case SCHEME__OP_CHAR_P:
+  case SCHEME__OP_NUMBER_P:
+  case SCHEME__OP_PROCEDURE_P:
+  case SCHEME__OP_VECTOR_LENGTH:
+  case SCHEME__OP_STRING_LENGTH:
     return 1;
   case SCHEME__OP_VECTOR_SET:
     return 3;

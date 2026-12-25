@@ -214,6 +214,43 @@ typedef struct scheme_gc scheme_gc;
 /** Records that the old object obj may now refer to young objects. */
 void scheme__gc_remember(scheme_gc *gc, scheme__object *obj);
 
+/*
+ * The start of struct scheme_gc, for inline functions. New objects are
+ * carved from [bump, limit); the collector sets limit to bump when an
+ * allocation must take the slow path.
+ */
+typedef struct {
+  struct scheme__gc_root *roots;
+  uint8_t *bump;
+  uint8_t *limit;
+  size_t bumped; /* objects carved since the collector last looked */
+  bool color;    /* the mark that new objects get */
+} scheme__gc_head;
+
+/**
+ * Carves a young object of size bytes, a multiple of 8 and at least 16, from
+ * the nursery, or returns NULL. The type must be one that moves and owns no
+ * buffers, such as a pair.
+ */
+static inline scheme__object *scheme__gc_bump(scheme_gc *gc, scheme_type type,
+                                              size_t size) {
+  scheme__gc_head *head = (scheme__gc_head *)gc;
+  assert(size % 8 == 0 && size >= 16 && size <= UINT16_MAX);
+  if ((size_t)(head->limit - head->bump) < size)
+    return NULL;
+  scheme__object *obj = (scheme__object *)head->bump;
+  head->bump += size;
+  head->bumped++;
+  obj->type = (uint8_t)type;
+  obj->immutable = false;
+  obj->old = false;
+  obj->remembered = false;
+  obj->marked = head->color;
+  obj->gc = 0;
+  obj->size = (uint16_t)size;
+  return obj;
+}
+
 /** Must follow every store of v into a field of obj after its creation. */
 static inline void scheme__gc_write_barrier(scheme_gc *gc, scheme__object *obj,
                                             scheme_value v) {
@@ -364,13 +401,26 @@ static inline bool scheme_is_pair(scheme_value v) {
   return scheme__is_object(v) && scheme__object_of(v)->type == SCHEME_TYPE_PAIR;
 }
 
+/** Allocates a pair when the nursery has no room left. */
+bool scheme__make_pair_slow(scheme_gc *gc, scheme_value car, scheme_value cdr,
+                            scheme_value *out);
+
 /**
  * Allocates a pair.
  *
  * @return false if memory is exhausted; *out is then unchanged.
  */
-bool scheme_make_pair(scheme_gc *gc, scheme_value car, scheme_value cdr,
-                      scheme_value *out);
+static inline bool scheme_make_pair(scheme_gc *gc, scheme_value car,
+                                    scheme_value cdr, scheme_value *out) {
+  scheme__pair *p =
+      (scheme__pair *)scheme__gc_bump(gc, SCHEME_TYPE_PAIR, sizeof(*p));
+  if (p == NULL)
+    return scheme__make_pair_slow(gc, car, cdr, out);
+  p->car = car;
+  p->cdr = cdr;
+  *out = scheme__value_of(&p->header);
+  return true;
+}
 
 static inline scheme__pair *scheme__pair_of(scheme_value v) {
   assert(scheme_is_pair(v));
