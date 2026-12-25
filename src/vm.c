@@ -79,6 +79,7 @@ struct scheme_vm {
   char message[256];
   bool running;
   bool exiting; /* the stop is an exit */
+  size_t fuel;  /* closure entries left; SIZE_MAX means no limit */
 };
 
 static const scheme_lexer_position NO_POSITION = {0, 0};
@@ -268,6 +269,11 @@ static scheme_status enter_closure(scheme_vm *vm, size_t base, size_t argc) {
   if (argc < code->params || (!code->rest && argc > code->params))
     return arity_error(vm, base, argc, code->params,
                        code->rest ? SCHEME_ANY_ARGS : code->params);
+  if (vm->fuel != SIZE_MAX) {
+    if (vm->fuel == 0)
+      return SCHEME_ERROR_RESTRICTION;
+    vm->fuel--;
+  }
 
   ensure_result r;
   if (code->rest) {
@@ -650,9 +656,13 @@ static const scheme__code *simple_entry(const scheme_vm *vm, size_t base,
     return NULL;
   const scheme__code *code = scheme__code_of(scheme__closure_of(proc)->code);
   size_t need = frame_need(code, base);
-  /* After an overflow, enter_closure() tells when the reserve is free. */
+  /*
+   * After an overflow, enter_closure() tells when the reserve is free; it
+   * also counts the fuel.
+   */
   return argc == code->params && !code->rest && need <= vm->stack_cap &&
-                 need <= vm->stack_limit && !vm->in_reserve
+                 need <= vm->stack_limit && !vm->in_reserve &&
+                 vm->fuel == SIZE_MAX
              ? code
              : NULL;
 }
@@ -846,9 +856,12 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
       break;
     }
     case SCHEME__OP_TAIL_CALL: {
-      /* A procedure calling itself goes on in the same frame. */
+      /*
+       * A procedure calling itself goes on in the same frame, unless the
+       * fuel needs counting.
+       */
       if (scheme_is_eq(stack[sp - a - 1], vm->regs[REG_CLOSURE]) &&
-          a == code->params && !code->rest) {
+          a == code->params && !code->rest && vm->fuel == SIZE_MAX) {
         for (size_t k = 0; k < a; k++)
           stack[fp + 1 + k] = stack[sp - a + k];
         sp = fp + 1 + a;
@@ -1241,6 +1254,8 @@ void scheme__vm_set_stack_limit(scheme_vm *vm, size_t slots) {
   vm->stack_limit = slots;
 }
 
+void scheme__vm_set_fuel(scheme_vm *vm, size_t entries) { vm->fuel = entries; }
+
 /* The closure that the outermost frame returns to. */
 static scheme_status make_halt(scheme_vm *vm) {
   uint32_t code = scheme__instruction(SCHEME__OP_HALT, 0);
@@ -1317,6 +1332,7 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
     return SCHEME_ERROR_OUT_OF_MEMORY;
   vm->gc = gc;
   vm->stack_limit = DEFAULT_STACK_LIMIT;
+  vm->fuel = SIZE_MAX;
   for (size_t k = 0; k < REG_COUNT; k++)
     vm->regs[k] = scheme_false();
   vm->regs[REG_WINDERS] = scheme_empty_list();

@@ -293,6 +293,21 @@ static void test_tail_calls(void) {
   scheme__vm_set_stack_limit(vm, DEFAULT_STACK_LIMIT);
 }
 
+static void test_fuel(void) {
+  char expected[32];
+  snprintf(expected, sizeof(expected), "status %d",
+           (int)SCHEME_ERROR_RESTRICTION);
+  scheme__vm_set_fuel(vm, 1000);
+  EVAL("(let loop () (loop))", expected);
+  EVAL("(define (f) (guard (e (#t (f))) (f))) (f)", expected);
+  /* Even the closure of a top-level form takes fuel. */
+  EVAL("(+ 1 2)", expected);
+  scheme__vm_set_fuel(vm, 1000);
+  EVAL("(let loop ((n 0)) (if (< n 500) (loop (+ n 1)) n))", "500");
+  scheme__vm_set_fuel(vm, SIZE_MAX);
+  EVAL("(let loop ((n 0)) (if (< n 5000) (loop (+ n 1)) n))", "5000");
+}
+
 static void test_deep_recursion(void) {
   EVAL("(define (count n) (if (= n 0) 0 (+ 1 (count (- n 1)))))"
        "(count 1000000)",
@@ -1869,6 +1884,7 @@ int main(void) {
   test_errors();
   test_syntax_errors();
   test_tail_calls();
+  test_fuel();
   test_deep_recursion();
   test_continuations();
   test_dynamic_wind();
