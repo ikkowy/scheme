@@ -54,7 +54,8 @@ static inline bool scheme_is_ratnum(scheme_value v) {
 }
 
 static inline bool scheme_is_flonum(scheme_value v) {
-  return scheme__is_object_type(v, SCHEME_TYPE_FLONUM);
+  return scheme__is_immediate_flonum(v) ||
+         scheme__is_object_type(v, SCHEME_TYPE_FLONUM);
 }
 
 static inline bool scheme_is_compnum(scheme_value v) {
@@ -110,8 +111,14 @@ bool scheme_make_integer_from_bigint(scheme_gc *gc, bigint *b,
 bool scheme_make_rational(scheme_gc *gc, scheme_value numerator,
                           scheme_value denominator, scheme_value *out);
 
+/** Allocates d as a heap object, for doubles without an immediate form. */
+bool scheme__make_heap_flonum(scheme_gc *gc, double d, scheme_value *out);
+
 /** @return false if memory is exhausted; *out is then unchanged. */
-bool scheme_make_flonum(scheme_gc *gc, double d, scheme_value *out);
+static inline bool scheme_make_flonum(scheme_gc *gc, double d,
+                                      scheme_value *out) {
+  return scheme__encode_flonum(d, out) || scheme__make_heap_flonum(gc, d, out);
+}
 
 /**
  * Returns real+imag*i in normal form. Both must be real. If one of them is
@@ -182,6 +189,8 @@ static inline scheme_value scheme_ratnum_denominator(scheme_value v) {
 
 static inline double scheme_flonum_value(scheme_value v) {
   assert(scheme_is_flonum(v));
+  if (scheme__is_immediate_flonum(v))
+    return scheme__decode_flonum(v);
   return ((const scheme__flonum *)scheme__object_of(v))->value;
 }
 

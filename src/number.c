@@ -200,7 +200,7 @@ bool scheme_make_rational(scheme_gc *gc, scheme_value numerator,
   return scheme__make_rational_from_bigints(gc, n, d, out);
 }
 
-bool scheme_make_flonum(scheme_gc *gc, double d, scheme_value *out) {
+bool scheme__make_heap_flonum(scheme_gc *gc, double d, scheme_value *out) {
   scheme__flonum *f =
       (scheme__flonum *)allocate(gc, SCHEME_TYPE_FLONUM, sizeof(*f));
   if (f == NULL)

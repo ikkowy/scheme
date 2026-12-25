@@ -877,13 +877,31 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
           stack[--sp - 1] = scheme_make_fixnum(r);
           break;
         }
+      } else if (scheme__is_immediate_flonum(x) &&
+                 scheme__is_immediate_flonum(y)) {
+        double dx = scheme__decode_flonum(x);
+        double dy = scheme__decode_flonum(y);
+        if (scheme__encode_flonum(op == SCHEME__OP_ADD ? dx + dy : dx - dy,
+                                  &stack[sp - 2])) {
+          sp--;
+          break;
+        }
       }
       OUTCALL(inline_arith(vm, a, op));
       break;
     }
-    case SCHEME__OP_MULTIPLY:
+    case SCHEME__OP_MULTIPLY: {
+      scheme_value x = stack[sp - 2], y = stack[sp - 1];
+      if (scheme__is_immediate_flonum(x) && scheme__is_immediate_flonum(y) &&
+          scheme__encode_flonum(scheme__decode_flonum(x) *
+                                    scheme__decode_flonum(y),
+                                &stack[sp - 2])) {
+        sp--;
+        break;
+      }
       OUTCALL(inline_arith(vm, a, op));
       break;
+    }
     case SCHEME__OP_NUMBER_EQ:
     case SCHEME__OP_LESS:
     case SCHEME__OP_GREATER:
@@ -898,6 +916,17 @@ static scheme_status run(scheme_vm *vm, scheme_value *result) {
                  : op == SCHEME__OP_GREATER ? i > j
                  : op == SCHEME__OP_LESS_EQ ? i <= j
                                             : i >= j;
+        GIVE_TRUTH(r, 2);
+        break;
+      }
+      if (scheme__is_immediate_flonum(x) && scheme__is_immediate_flonum(y)) {
+        double dx = scheme__decode_flonum(x);
+        double dy = scheme__decode_flonum(y);
+        bool r = op == SCHEME__OP_NUMBER_EQ ? dx == dy
+                 : op == SCHEME__OP_LESS    ? dx < dy
+                 : op == SCHEME__OP_GREATER ? dx > dy
+                 : op == SCHEME__OP_LESS_EQ ? dx <= dy
+                                            : dx >= dy;
         GIVE_TRUTH(r, 2);
         break;
       }

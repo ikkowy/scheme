@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef uintptr_t scheme_value;
 
@@ -52,12 +53,20 @@ typedef struct scheme_gc scheme_gc;
  *   ...xxxx1  fixnum, the remaining bits hold the integer
  *   ...x000   pointer to a heap object, which is aligned to 8 bytes
  *   ...x010   immediate; bits 3-7 hold its kind, the bits above its payload
+ *   ...x100   flonum, on 64-bit machines only
  *
- * The tags 100 and 110 are unused.
+ * The tag 110 is unused.
+ *
+ * A flonum is a double whose sign moved to the lowest bit and whose
+ * exponent lost its top three bits, which leaves the 61 bits above the tag.
+ * That holds zeros and every double of a magnitude from 2^-126 up to below
+ * 2^129. Other doubles, such as infinities, NaNs and subnormal numbers, are
+ * heap objects.
  */
 enum {
   SCHEME__TAG_BITS = 3,
   SCHEME__TAG_IMMEDIATE = 2,
+  SCHEME__TAG_FLONUM = 4,
   SCHEME__KIND_BITS = 5,
   SCHEME__PAYLOAD_SHIFT = SCHEME__TAG_BITS + SCHEME__KIND_BITS
 };
@@ -137,6 +146,53 @@ static inline scheme_value scheme__make_immediate(uintptr_t kind,
 static inline bool scheme__is_immediate_kind(scheme_value v, uintptr_t kind) {
   uintptr_t mask = ((uintptr_t)1 << SCHEME__PAYLOAD_SHIFT) - 1;
   return (v & mask) == (kind << SCHEME__TAG_BITS | SCHEME__TAG_IMMEDIATE);
+}
+
+#if UINTPTR_MAX == UINT64_MAX
+#define SCHEME__IMMEDIATE_FLONUMS 1
+/* Biases the exponent so that the immediate range starts at zero. */
+#define SCHEME__FLONUM_BIAS ((uint64_t)896 << 53)
+#else
+#define SCHEME__IMMEDIATE_FLONUMS 0
+#endif
+
+static inline bool scheme__is_immediate_flonum(scheme_value v) {
+  return (v & ((1u << SCHEME__TAG_BITS) - 1)) == SCHEME__TAG_FLONUM;
+}
+
+/** Encodes d as an immediate value if it has one. */
+static inline bool scheme__encode_flonum(double d, scheme_value *out) {
+#if SCHEME__IMMEDIATE_FLONUMS
+  uint64_t bits;
+  memcpy(&bits, &d, sizeof(bits));
+  uint64_t r = bits << 1 | bits >> 63;
+  if (r > 1) {
+    /* Exponents out of range wrap around or leave the top bits set. */
+    r -= SCHEME__FLONUM_BIAS;
+    if (r >> 53 == 0 || r >> 61 != 0)
+      return false;
+  }
+  *out = (scheme_value)(r << SCHEME__TAG_BITS | SCHEME__TAG_FLONUM);
+  return true;
+#else
+  (void)d;
+  (void)out;
+  return false;
+#endif
+}
+
+/** v must be an immediate flonum. */
+static inline double scheme__decode_flonum(scheme_value v) {
+  assert(scheme__is_immediate_flonum(v));
+  uint64_t r = (uint64_t)v >> SCHEME__TAG_BITS;
+#if SCHEME__IMMEDIATE_FLONUMS
+  if (r > 1)
+    r += SCHEME__FLONUM_BIAS;
+#endif
+  uint64_t bits = r >> 1 | r << 63;
+  double d;
+  memcpy(&d, &bits, sizeof(d));
+  return d;
 }
 
 static inline bool scheme__is_object(scheme_value v) {
@@ -269,6 +325,8 @@ static inline scheme_type scheme_type_of(scheme_value v) {
     return (scheme_type)scheme__object_of(v)->type;
   if (scheme_is_fixnum(v))
     return SCHEME_TYPE_FIXNUM;
+  if (scheme__is_immediate_flonum(v))
+    return SCHEME_TYPE_FLONUM;
   if (scheme_is_char(v))
     return SCHEME_TYPE_CHAR;
   assert(scheme__is_immediate_kind(v, SCHEME__KIND_CONSTANT));

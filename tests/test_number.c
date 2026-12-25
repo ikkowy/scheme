@@ -309,6 +309,57 @@ static void test_inexact(void) {
   scheme_gc_free(gc);
 }
 
+/* Whether d becomes a flonum without a heap object, keeping its bits. */
+static bool is_immediate(scheme_gc *gc, double d) {
+  scheme_value f = scheme_false();
+  CHECK(scheme_make_flonum(gc, d, &f));
+  CHECK(scheme_is_flonum(f) && same_double(scheme_flonum_value(f), d));
+  return !scheme__is_object(f);
+}
+
+static void test_immediate_flonums(void) {
+  scheme_gc *gc = scheme_gc_new();
+  bool immediate = SCHEME__IMMEDIATE_FLONUMS;
+  CHECK(is_immediate(gc, 0.0) == immediate);
+  CHECK(is_immediate(gc, -0.0) == immediate);
+  CHECK(is_immediate(gc, 1.5) == immediate);
+  CHECK(is_immediate(gc, -1e38) == immediate);
+  CHECK(is_immediate(gc, ldexp(1, -126)) == immediate);
+  CHECK(is_immediate(gc, -ldexp(1, -126)) == immediate);
+  CHECK(is_immediate(gc, nextafter(ldexp(1, 129), 0)) == immediate);
+
+  /* Beyond the range, and the specials, are heap objects. */
+  CHECK(!is_immediate(gc, nextafter(ldexp(1, -126), 0)));
+  CHECK(!is_immediate(gc, ldexp(1, -127)));
+  CHECK(!is_immediate(gc, ldexp(1, 129)));
+  CHECK(!is_immediate(gc, -1e300));
+  CHECK(!is_immediate(gc, 4.9e-324));
+  CHECK(!is_immediate(gc, INFINITY));
+  CHECK(!is_immediate(gc, -INFINITY));
+  scheme_value nan = scheme_false();
+  CHECK(scheme_make_flonum(gc, NAN, &nan));
+  CHECK(scheme__is_object(nan) && isnan(scheme_flonum_value(nan)));
+
+  /* Every double keeps its bits, whatever its form. */
+  uint64_t state = 88172645463325252u;
+  bool all_match = true;
+  for (int i = 0; i < 100000; i++) {
+    uint64_t bits = next_random(&state);
+    /* Half of them with an exponent near the immediate range. */
+    if (i % 2 == 0)
+      bits = (bits & ~((uint64_t)0x7FF << 52)) | (uint64_t)(880 + bits % 290)
+                                                     << 52;
+    double x;
+    memcpy(&x, &bits, sizeof(x));
+    scheme_value f = scheme_false();
+    CHECK(scheme_make_flonum(gc, x, &f));
+    double y = scheme_flonum_value(f);
+    all_match = all_match && (same_double(x, y) || (isnan(x) && isnan(y)));
+  }
+  CHECK(all_match);
+  scheme_gc_free(gc);
+}
+
 /* exact followed by inexact must reproduce every finite double exactly. */
 static void test_round_trip(void) {
   scheme_gc *gc = scheme_gc_new();
@@ -383,6 +434,7 @@ int main(void) {
   test_integers();
   test_rationals();
   test_flonums_and_compnums();
+  test_immediate_flonums();
   test_to_double();
   test_ratio_rounding_against_division();
   test_exact();
