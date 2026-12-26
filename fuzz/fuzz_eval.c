@@ -1,11 +1,11 @@
 /*
  * Turns the input into a well-formed program, runs it once as it is and once
  * compiled without optimization and with a collection after every few
- * allocations, and checks that both runs print the same. Then an instance
- * with limits from the input runs it form by form, as a host would, a few
- * times over, and the instance must stay usable, keep to its output limit
- * and, after the first times, hold no more after each time than before.
- * Set
+ * allocations, and checks that both runs print the same. For one program in
+ * a few, an instance with limits from the input then runs it form by form,
+ * as a host would, a few times over, and the instance must stay usable, keep
+ * to its output limit and, after the first times, hold no more after each
+ * time than before. Set
  * SCHEME_FUZZ_SHOW to print the program and its output, and
  * SCHEME_FUZZ_PROGRAM to a file to run it instead.
  */
@@ -46,7 +46,9 @@ enum {
    * Rounds that may leave tables and the stack grown: a round may run out
    * of memory elsewhere than the one before, as those have grown.
    */
-  SANDBOX_WARMUP = 2
+  SANDBOX_WARMUP = 2,
+  /* One input in so many runs in an instance, which takes the most time. */
+  SANDBOX_SHARE = 4
 };
 
 /* Gives every definition of a program a small value again. */
@@ -844,6 +846,8 @@ static scheme_result sandbox_eval(scheme_instance *instance, sink *out,
  * a time, as often as SANDBOX_ROUNDS, with limits from seed.
  */
 static void run_sandboxed(const char *text, size_t len, uint32_t seed) {
+  if (seed / SANDBOX_MEMORY_STEPS / 8 % SANDBOX_SHARE != 0)
+    return;
   sink out = {0, 0};
   scheme_config config = {0};
   config.memory_limit =
