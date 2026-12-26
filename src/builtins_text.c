@@ -143,17 +143,28 @@ SCHEME__PRIMITIVE(p_make_string) {
       scheme_make_string(scheme__vm_gc(vm), n, fill, result));
 }
 
-/* A string of the characters in values[0..count). */
-static scheme_status string_of_chars(scheme_vm *vm, const scheme_value *values,
+/*
+ * Room for count code points, from scheme__gc_temp_malloc(), which may
+ * collect.
+ */
+static unicode_codepoint *codepoints(scheme_vm *vm, size_t count) {
+  if (count > SIZE_MAX / sizeof(unicode_codepoint))
+    return NULL;
+  return scheme__gc_temp_malloc(
+      scheme__vm_gc(vm), (count > 0 ? count : 1) * sizeof(unicode_codepoint));
+}
+
+/* A string of the characters in args[0..count). */
+static scheme_status string_of_chars(scheme_vm *vm, const scheme_value *args,
                                      size_t count, scheme_value *result) {
-  unicode_codepoint *cps = malloc((count > 0 ? count : 1) * sizeof(*cps));
+  unicode_codepoint *cps = codepoints(vm, count);
   if (cps == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; k < count; k++)
-    cps[k] = scheme_char_value(values[k]);
+    cps[k] = scheme_char_value(args[k]);
   scheme_status s = scheme__out_of_memory_unless(
       scheme_make_string_codepoints(scheme__vm_gc(vm), cps, count, result));
-  free(cps);
+  scheme__gc_temp_free(cps);
   return s;
 }
 
@@ -197,22 +208,40 @@ SCHEME__PRIMITIVE(p_string_set) {
   return s;
 }
 
-/* The UTF-8 of characters [start, end) of a string; *out is malloc'd. */
-static scheme_status utf8_of(scheme_value s, size_t start, size_t end,
-                             uint8_t **out, size_t *len) {
+/*
+ * The UTF-8 of characters [start, end) of the string at *arg, a root; *out
+ * is from scheme__gc_temp_malloc(), which may collect.
+ */
+static scheme_status utf8_of(scheme_vm *vm, const scheme_value *arg,
+                             size_t start, size_t end, uint8_t **out,
+                             size_t *len) {
   size_t n = 0;
   uint8_t buf[4];
   for (size_t k = start; k < end; k++)
-    n += (size_t)unicode_encode_utf8(scheme_string_ref(s, k), buf);
-  uint8_t *text = malloc(n > 0 ? n : 1);
+    n += (size_t)unicode_encode_utf8(scheme_string_ref(*arg, k), buf);
+  uint8_t *text = scheme__gc_temp_malloc(scheme__vm_gc(vm), n > 0 ? n : 1);
   if (text == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   size_t i = 0;
   for (size_t k = start; k < end; k++)
-    i += (size_t)unicode_encode_utf8(scheme_string_ref(s, k), text + i);
+    i += (size_t)unicode_encode_utf8(scheme_string_ref(*arg, k), text + i);
   *out = text;
   *len = n;
   return SCHEME_OK;
+}
+
+/*
+ * Moves len bytes from malloc() into a buffer from scheme__gc_temp_malloc(),
+ * which may collect. Accepts NULL.
+ */
+static uint8_t *counted_copy(scheme_vm *vm, uint8_t *text, size_t len) {
+  uint8_t *copy = text != NULL ? scheme__gc_temp_malloc(scheme__vm_gc(vm),
+                                                        len > 0 ? len : 1)
+                               : NULL;
+  if (copy != NULL && len > 0)
+    memcpy(copy, text, len);
+  free(text);
+  return copy;
 }
 
 /* UTF-8 orders strings by code point, as memcmp() compares it. */
@@ -230,14 +259,14 @@ static scheme_status compare_strings(scheme_vm *vm, scheme_value *args,
   for (size_t k = 0; k < argc && s == SCHEME_OK; k++) {
     uint8_t *text;
     size_t len;
-    s = utf8_of(args[k], 0, scheme_string_length(args[k]), &text, &len);
+    s = utf8_of(vm, &args[k], 0, scheme_string_length(args[k]), &text, &len);
     if (s != SCHEME_OK)
       break;
     scheme__vm_work(vm, len);
     if (fold) {
       uint8_t *folded = unicode_foldcase_utf8(text, len, &len);
-      free(text);
-      text = folded;
+      scheme__gc_temp_free(text);
+      text = counted_copy(vm, folded, len);
       if (text == NULL) {
         s = SCHEME_ERROR_OUT_OF_MEMORY;
         break;
@@ -250,11 +279,11 @@ static scheme_status compare_strings(scheme_vm *vm, scheme_value *args,
       if (!(order_of(d) & accept))
         holds = false;
     }
-    free(prev);
+    scheme__gc_temp_free(prev);
     prev = text;
     prev_len = len;
   }
-  free(prev);
+  scheme__gc_temp_free(prev);
   *result = scheme_make_boolean(holds);
   return s;
 }
@@ -278,16 +307,19 @@ static scheme_status string_case(scheme_vm *vm, scheme_value *args, case_fn *fn,
   uint8_t *text;
   size_t len;
   if (s == SCHEME_OK)
-    s = utf8_of(args[0], 0, scheme_string_length(args[0]), &text, &len);
+    s = utf8_of(vm, &args[0], 0, scheme_string_length(args[0]), &text, &len);
   if (s != SCHEME_OK)
     return s;
-  uint8_t *mapped = fn(text, len, &len);
-  free(text);
+  size_t mapped_len = 0;
+  uint8_t *mapped = fn(text, len, &mapped_len);
+  scheme__gc_temp_free(text);
+  len = mapped_len;
+  mapped = counted_copy(vm, mapped, len);
   if (mapped == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   s = scheme__out_of_memory_unless(
       scheme_make_string_utf8(scheme__vm_gc(vm), mapped, len, result));
-  free(mapped);
+  scheme__gc_temp_free(mapped);
   return s;
 }
 
@@ -348,7 +380,7 @@ SCHEME__PRIMITIVE(p_list_to_string) {
   size_t n;
   if (!scheme__list_length(args[0], &n))
     return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_WRONG_TYPE);
-  unicode_codepoint *cps = malloc((n > 0 ? n : 1) * sizeof(*cps));
+  unicode_codepoint *cps = codepoints(vm, n);
   if (cps == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   size_t k = 0;
@@ -363,7 +395,7 @@ SCHEME__PRIMITIVE(p_list_to_string) {
   if (s == SCHEME_OK)
     s = scheme__out_of_memory_unless(
         scheme_make_string_codepoints(scheme__vm_gc(vm), cps, n, result));
-  free(cps);
+  scheme__gc_temp_free(cps);
   return s;
 }
 
@@ -386,7 +418,7 @@ SCHEME__PRIMITIVE(p_string_copy_x) {
   /* A copy first, since the strings may be the same. */
   size_t n = end - start;
   scheme__vm_work(vm, n);
-  unicode_codepoint *cps = malloc((n > 0 ? n : 1) * sizeof(*cps));
+  unicode_codepoint *cps = codepoints(vm, n);
   if (cps == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; k < n; k++)
@@ -394,7 +426,7 @@ SCHEME__PRIMITIVE(p_string_copy_x) {
   for (size_t k = 0; k < n && s == SCHEME_OK; k++)
     s = scheme__out_of_memory_unless(
         scheme_string_set(scheme__vm_gc(vm), args[0], at + k, cps[k]));
-  free(cps);
+  scheme__gc_temp_free(cps);
   return s;
 }
 
@@ -426,7 +458,7 @@ SCHEME__PRIMITIVE(p_string_to_utf8) {
   uint8_t *text;
   size_t len;
   if (s == SCHEME_OK)
-    s = utf8_of(args[0], start, end, &text, &len);
+    s = utf8_of(vm, &args[0], start, end, &text, &len);
   if (s != SCHEME_OK)
     return s;
   scheme_value bv;
@@ -437,7 +469,7 @@ SCHEME__PRIMITIVE(p_string_to_utf8) {
   } else {
     s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
-  free(text);
+  scheme__gc_temp_free(text);
   return s;
 }
 
@@ -450,18 +482,18 @@ SCHEME__PRIMITIVE(p_utf8_to_string) {
   if (s != SCHEME_OK)
     return s;
   size_t len = end - start;
-  const uint8_t *bytes = scheme__bytevector_of(args[0])->bytes + start;
-  if (!unicode_is_valid_utf8(bytes, len))
+  if (!unicode_is_valid_utf8(scheme__bytevector_of(args[0])->bytes + start,
+                             len))
     return scheme__vm_fail(vm, SCHEME_ERROR_OUT_OF_RANGE, "invalid UTF-8");
   /* A copy, since the bytevector may move while the string is allocated. */
-  uint8_t *text = malloc(len > 0 ? len : 1);
+  uint8_t *text = scheme__gc_temp_malloc(scheme__vm_gc(vm), len > 0 ? len : 1);
   if (text == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   if (len > 0)
-    memcpy(text, bytes, len);
+    memcpy(text, scheme__bytevector_of(args[0])->bytes + start, len);
   s = scheme__out_of_memory_unless(
       scheme_make_string_utf8(scheme__vm_gc(vm), text, len, result));
-  free(text);
+  scheme__gc_temp_free(text);
   return s;
 }
 

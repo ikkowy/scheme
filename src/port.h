@@ -58,8 +58,9 @@ typedef struct {
   size_t pos;
   size_t len;
   size_t cap;
-  /* Created on the first read of a datum. */
+  /* Created on the first read of a datum; lexer_size of it is counted. */
   scheme_lexer *lexer;
+  size_t lexer_size;
   /* Bytes after pos fed to the lexer, and the size of the next chunk. */
   size_t fed;
   size_t chunk;
@@ -232,7 +233,8 @@ scheme_status scheme_flush_output_port(scheme_gc *gc, scheme_value port);
  * which consumes exactly the input the returned tokens cover.
  */
 
-scheme_status scheme__port_begin_read(scheme_value port, scheme_lexer **lexer);
+scheme_status scheme__port_begin_read(scheme_gc *gc, scheme_value port,
+                                      scheme_lexer **lexer);
 
 scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
                                       scheme_token *tok);
@@ -240,7 +242,7 @@ scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
 void scheme__port_end_read(scheme_value port);
 
 /** Makes the reader fold case on an input port, as #!fold-case does. */
-scheme_status scheme__port_fold_case(scheme_value port);
+scheme_status scheme__port_fold_case(scheme_gc *gc, scheme_value port);
 
 /** Closes the port without flushing; for the collector. */
 void scheme__port_finalize(scheme__port *port);

@@ -20,6 +20,7 @@ scheme_value scheme__identifier_symbol(scheme_value v) {
 }
 
 void scheme__rooted_init(scheme_gc *gc, scheme__rooted *r) {
+  r->gc = gc;
   r->root = (scheme__gc_root){NULL, 0, NULL};
   r->cap = 0;
   scheme__gc_push_root(gc, &r->root);
@@ -28,7 +29,8 @@ void scheme__rooted_init(scheme_gc *gc, scheme__rooted *r) {
 bool scheme__rooted_push(scheme__rooted *r, scheme_value v) {
   if (r->root.count == r->cap) {
     size_t cap = r->cap != 0 ? r->cap * 2 : 64;
-    scheme_value *values = realloc(r->root.values, cap * sizeof(*values));
+    scheme_value *values = scheme__gc_temp_try_realloc(r->gc, r->root.values,
+                                                       cap * sizeof(*values));
     if (values == NULL)
       return false;
     r->root.values = values;
@@ -45,11 +47,15 @@ static scheme_value rooted_pop(scheme__rooted *r) {
 
 void scheme__rooted_release(scheme_gc *gc, scheme__rooted *r) {
   scheme__gc_pop_root(gc, &r->root);
-  free(r->root.values);
+  scheme__gc_temp_free(r->root.values);
 }
 
-/* A stack of values reachable from elsewhere. */
+/*
+ * A stack of values reachable from elsewhere. Its buffer, like the others
+ * here, never collects, since the values have no root of their own.
+ */
 typedef struct {
+  scheme_gc *gc;
   scheme_value *items;
   size_t depth;
   size_t cap;
@@ -60,7 +66,8 @@ static bool plain_push(plain_stack *s, scheme_value v) {
     if (s->cap > SIZE_MAX / 2 / sizeof(*s->items))
       return false;
     size_t cap = s->cap != 0 ? s->cap * 2 : 64;
-    scheme_value *items = realloc(s->items, cap * sizeof(*items));
+    scheme_value *items =
+        scheme__gc_temp_try_realloc(s->gc, s->items, cap * sizeof(*items));
     if (items == NULL)
       return false;
     s->items = items;
@@ -103,7 +110,7 @@ scheme_status scheme__syntax_to_datum(scheme_gc *gc, scheme__rooted *keep,
   }
   /* First the compound objects, which may share structure or cycle. */
   idmap *copies = idmap_new_counted(scheme__gc_counter(gc));
-  plain_stack todo = {NULL, 0, 0}, objects = {NULL, 0, 0};
+  plain_stack todo = {gc, NULL, 0, 0}, objects = {gc, NULL, 0, 0};
   bool ok = copies != NULL && plain_push(&todo, datum);
   bool renamed = false;
   while (ok && todo.depth > 0) {
@@ -161,8 +168,8 @@ scheme_status scheme__syntax_to_datum(scheme_gc *gc, scheme__rooted *keep,
     *out = copy;
   }
   idmap_free(copies);
-  free(todo.items);
-  free(objects.items);
+  scheme__gc_temp_free(todo.items);
+  scheme__gc_temp_free(objects.items);
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
@@ -251,7 +258,7 @@ scheme_status scheme__check_acyclic(scheme_gc *gc, scheme_value form,
   if (!is_compound(form))
     return SCHEME_OK;
   idmap *state = idmap_new_counted(scheme__gc_counter(gc));
-  plain_stack todo = {NULL, 0, 0};
+  plain_stack todo = {gc, NULL, 0, 0};
   /* A compound object is pushed twice: to enter it and, below, to leave. */
   bool ok = state != NULL && plain_push(&todo, form) &&
             plain_push(&todo, scheme_false());
@@ -278,7 +285,7 @@ scheme_status scheme__check_acyclic(scheme_gc *gc, scheme_value form,
         ok = plain_push(&todo, item) && plain_push(&todo, scheme_false());
     }
   }
-  free(todo.items);
+  scheme__gc_temp_free(todo.items);
   idmap_free(state);
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
@@ -286,7 +293,7 @@ scheme_status scheme__check_acyclic(scheme_gc *gc, scheme_value form,
 /* Checks that every ellipsis of a pattern follows a subpattern. */
 static scheme_status check_pattern(const rules_context *rc,
                                    scheme_value pattern) {
-  plain_stack todo = {NULL, 0, 0};
+  plain_stack todo = {rc->e->gc, NULL, 0, 0};
   scheme_status s =
       plain_push(&todo, pattern) ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
   while (s == SCHEME_OK && todo.depth > 0) {
@@ -315,7 +322,7 @@ static scheme_status check_pattern(const rules_context *rc,
       }
     }
   }
-  free(todo.items);
+  scheme__gc_temp_free(todo.items);
   return s;
 }
 
@@ -380,7 +387,7 @@ scheme_status scheme__make_syntax_rules(scheme__expander *e, scheme_value spec,
 static scheme_status pattern_vars(const rules_context *rc, scheme_value p,
                                   scheme_value *out) {
   scheme_gc *gc = rc->e->gc;
-  plain_stack todo = {NULL, 0, 0};
+  plain_stack todo = {gc, NULL, 0, 0};
   scheme_value vars = scheme_empty_list();
   SCHEME_GC_PROTECT(gc, vars);
   bool ok = plain_push(&todo, p) && plain_push(&todo, scheme_make_fixnum(0));
@@ -419,7 +426,7 @@ static scheme_status pattern_vars(const rules_context *rc, scheme_value p,
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
   SCHEME_GC_UNPROTECT(gc, vars);
-  free(todo.items);
+  scheme__gc_temp_free(todo.items);
   *out = vars;
   return s;
 }
@@ -448,6 +455,7 @@ typedef struct {
 } match_task;
 
 typedef struct {
+  scheme_gc *gc;
   match_task *items;
   size_t depth;
   size_t cap;
@@ -457,7 +465,8 @@ static bool push_match(match_stack *st, match_kind kind, scheme_value p,
                        scheme_value f) {
   if (st->depth == st->cap) {
     size_t cap = st->cap != 0 ? st->cap * 2 : 64;
-    match_task *items = realloc(st->items, cap * sizeof(*items));
+    match_task *items =
+        scheme__gc_temp_try_realloc(st->gc, st->items, cap * sizeof(*items));
     if (items == NULL)
       return false;
     st->items = items;
@@ -638,7 +647,7 @@ static scheme_status match(const rules_context *rc, scheme_value pattern,
                            scheme_value form, scheme_value *bindings) {
   scheme__rooted values;
   scheme__rooted_init(rc->e->gc, &values);
-  match_stack st = {NULL, 0, 0};
+  match_stack st = {rc->e->gc, NULL, 0, 0};
   bool matched = true;
   scheme_status s = scheme__rooted_push(&values, scheme_empty_list()) &&
                             push_match(&st, M_MATCH, pattern, form)
@@ -653,7 +662,7 @@ static scheme_status match(const rules_context *rc, scheme_value pattern,
   *bindings = matched ? values.root.values[0] : scheme_false();
   if (s == SCHEME_OK && matched && !scheme__rooted_push(rc->e->keep, *bindings))
     s = SCHEME_ERROR_OUT_OF_MEMORY;
-  free(st.items);
+  scheme__gc_temp_free(st.items);
   scheme__rooted_release(rc->e->gc, &values);
   return s;
 }
@@ -670,6 +679,7 @@ typedef struct {
 } build_task;
 
 typedef struct {
+  scheme_gc *gc;
   build_task *items;
   size_t depth;
   size_t cap;
@@ -678,7 +688,8 @@ typedef struct {
 static bool push_build(build_stack *st, build_task t) {
   if (st->depth == st->cap) {
     size_t cap = st->cap != 0 ? st->cap * 2 : 64;
-    build_task *items = realloc(st->items, cap * sizeof(*items));
+    build_task *items =
+        scheme__gc_temp_try_realloc(st->gc, st->items, cap * sizeof(*items));
     if (items == NULL)
       return false;
     st->items = items;
@@ -734,8 +745,15 @@ static scheme_status expand_list(builder *b, const build_task *t) {
                                          t->escaped, false});
   /* Each element with the ellipses after it, pushed in reverse. */
   size_t n = pair_count(tmpl);
-  scheme_value *items = malloc((n > 0 ? n : 1) * sizeof(*items));
-  size_t *counts = malloc((n > 0 ? n : 1) * sizeof(*counts));
+  scheme_gc *gc = b->rc->e->gc;
+  scheme_value *items = n <= SIZE_MAX / sizeof(size_t)
+                            ? scheme__gc_temp_try_realloc(
+                                  gc, NULL, (n > 0 ? n : 1) * sizeof(*items))
+                            : NULL;
+  size_t *counts = items != NULL
+                       ? scheme__gc_temp_try_realloc(
+                             gc, NULL, (n > 0 ? n : 1) * sizeof(*counts))
+                       : NULL;
   size_t m = 0;
   ok = ok && items != NULL && counts != NULL;
   for (scheme_value l = tmpl; ok && scheme_is_pair(l); l = scheme_cdr(l)) {
@@ -751,8 +769,8 @@ static scheme_status expand_list(builder *b, const build_task *t) {
     ok = push_build(&b->st, (build_task){kind, items[k], t->bindings, counts[k],
                                          t->escaped, false});
   }
-  free(items);
-  free(counts);
+  scheme__gc_temp_free(items);
+  scheme__gc_temp_free(counts);
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
@@ -763,7 +781,7 @@ static scheme_status expand_list(builder *b, const build_task *t) {
  */
 static scheme_status control_vars(const rules_context *rc, const build_task *t,
                                   plain_stack *vars) {
-  plain_stack todo = {NULL, 0, 0};
+  plain_stack todo = {rc->e->gc, NULL, 0, 0};
   bool ok = plain_push(&todo, t->template) &&
             plain_push(&todo, scheme_make_fixnum(0));
   while (ok && todo.depth > 0) {
@@ -804,14 +822,14 @@ static scheme_status control_vars(const rules_context *rc, const build_task *t,
     if (ok && !scheme_is_empty_list(v))
       ok = plain_push(&todo, v) && plain_push(&todo, scheme_make_fixnum(inner));
   }
-  free(todo.items);
+  scheme__gc_temp_free(todo.items);
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
 /* Expands a template once for each element of its variables' sequences. */
 static scheme_status iterate(builder *b, const build_task *t) {
   scheme__expander *e = b->rc->e;
-  plain_stack vars = {NULL, 0, 0};
+  plain_stack vars = {e->gc, NULL, 0, 0};
   scheme_status s = control_vars(b->rc, t, &vars);
   size_t n = 0;
   if (s == SCHEME_OK && vars.depth == 0)
@@ -826,10 +844,17 @@ static scheme_status iterate(builder *b, const build_task *t) {
     n = len;
   }
   /* The bindings of each round, built first and pushed in reverse. */
-  scheme_value *rounds = malloc((n > 0 ? n : 1) * sizeof(*rounds));
+  scheme_value *rounds =
+      s == SCHEME_OK && n <= SIZE_MAX / sizeof(*rounds)
+          ? scheme__gc_temp_try_realloc(e->gc, NULL,
+                                        (n > 0 ? n : 1) * sizeof(*rounds))
+          : NULL;
   /* Where each variable's sequence has got to. */
   scheme_value *rests =
-      malloc((vars.depth > 0 ? vars.depth : 1) * sizeof(*rests));
+      rounds != NULL
+          ? scheme__gc_temp_try_realloc(
+                e->gc, NULL, (vars.depth > 0 ? vars.depth : 1) * sizeof(*rests))
+          : NULL;
   if (s == SCHEME_OK && (rounds == NULL || rests == NULL))
     s = SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; s == SCHEME_OK && k < vars.depth; k++)
@@ -860,9 +885,9 @@ static scheme_status iterate(builder *b, const build_task *t) {
                                          t->count - 1, t->escaped, false}))
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
-  free(rests);
-  free(rounds);
-  free(vars.items);
+  scheme__gc_temp_free(rests);
+  scheme__gc_temp_free(rounds);
+  scheme__gc_temp_free(vars.items);
   return s;
 }
 
@@ -945,7 +970,7 @@ static scheme_status instantiate(const rules_context *rc, scheme_value tmpl,
   scheme__rooted values;
   scheme__rooted_init(rc->e->gc, &values);
   builder b = {rc,
-               {NULL, 0, 0},
+               {rc->e->gc, NULL, 0, 0},
                &values,
                idmap_new_counted(scheme__gc_counter(rc->e->gc))};
   scheme_status s =
@@ -966,7 +991,7 @@ static scheme_status instantiate(const rules_context *rc, scheme_value tmpl,
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
   idmap_free(b.renames);
-  free(b.st.items);
+  scheme__gc_temp_free(b.st.items);
   scheme__rooted_release(rc->e->gc, &values);
   return s;
 }

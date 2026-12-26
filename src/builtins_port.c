@@ -316,7 +316,10 @@ SCHEME__PRIMITIVE(p_set_current_error_port) {
   return set_port(vm, args[0], SCHEME__VM_ERROR);
 }
 
-/* The file name at args[0] as a C string; *out is malloc'd. */
+/*
+ * The file name at args[0] as a C string from scheme__gc_temp_malloc(),
+ * which may collect.
+ */
 static scheme_status path_of(scheme_vm *vm, scheme_value *args, char **out) {
   if (!(scheme__gc_capabilities(scheme__vm_gc(vm)) & SCHEME__CAPABILITY_FILES))
     return scheme__vm_fail(vm, SCHEME_ERROR_RESTRICTION,
@@ -325,14 +328,14 @@ static scheme_status path_of(scheme_vm *vm, scheme_value *args, char **out) {
   if (s != SCHEME_OK)
     return s;
   size_t len = scheme_string_utf8_length(args[0]);
-  char *path = malloc(len + 1);
+  char *path = scheme__gc_temp_malloc(scheme__vm_gc(vm), len + 1);
   if (path == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_string_to_utf8(args[0], (uint8_t *)path);
   path[len] = '\0';
   for (size_t k = 0; k < len; k++) {
     if (path[k] == '\0') {
-      free(path);
+      scheme__gc_temp_free(path);
       return scheme__vm_bad_argument(vm, 0, SCHEME_ERROR_OUT_OF_RANGE);
     }
   }
@@ -347,7 +350,7 @@ static scheme_status open_file(scheme_vm *vm, scheme_value *args,
   if (s != SCHEME_OK)
     return s;
   s = scheme_open_file(scheme__vm_gc(vm), path, flags, result);
-  free(path);
+  scheme__gc_temp_free(path);
   return s;
 }
 
@@ -373,7 +376,7 @@ SCHEME__PRIMITIVE(p_file_exists_p) {
   if (s != SCHEME_OK)
     return s;
   FILE *file = fopen(path, "rb");
-  free(path);
+  scheme__gc_temp_free(path);
   *result = scheme_make_boolean(file != NULL);
   if (file != NULL)
     fclose(file);
@@ -387,7 +390,7 @@ SCHEME__PRIMITIVE(p_delete_file) {
     return s;
   if (remove(path) != 0)
     s = scheme__vm_fail(vm, SCHEME_ERROR_FILE, "cannot delete file");
-  free(path);
+  scheme__gc_temp_free(path);
   return s;
 }
 

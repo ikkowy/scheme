@@ -217,17 +217,18 @@ SCHEME__PRIMITIVE(p_compile_next) {
     return s;
   scheme_gc *gc = scheme__vm_gc(vm);
   size_t len = scheme_string_utf8_length(args[2]);
-  char *name = malloc(len + 1);
+  /* May collect, which updates args. */
+  char *name = scheme__gc_temp_malloc(gc, len + 1);
   scheme_source_map *map = scheme_source_map_new(gc);
   if (name == NULL || map == NULL) {
-    free(name);
+    scheme__gc_temp_free(name);
     scheme_source_map_free(map);
     return SCHEME_ERROR_OUT_OF_MEMORY;
   }
   scheme_string_to_utf8(args[2], (uint8_t *)name);
   name[len] = '\0';
   bool ok = scheme_source_map_set_name(map, name);
-  free(name);
+  scheme__gc_temp_free(name);
   scheme_value form;
   scheme_read_error read_error;
   scheme_syntax_error error;

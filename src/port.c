@@ -179,6 +179,7 @@ static scheme_status make_port(scheme_gc *gc, const scheme_port_ops *ops,
   p->buffer = NULL;
   p->pos = p->len = p->cap = 0;
   p->lexer = NULL;
+  p->lexer_size = 0;
   p->fed = 0;
   p->chunk = BUFFER_SIZE;
   p->position.line = 1;
@@ -755,13 +756,42 @@ scheme_status scheme_flush_output_port(scheme_gc *gc, scheme_value port) {
   return flush(port_of(port));
 }
 
-scheme_status scheme__port_begin_read(scheme_value port, scheme_lexer **lexer) {
+/*
+ * Counts the change in the memory of the port's lexer, which is there
+ * whether or not it stays within the limit.
+ */
+static bool count_lexer(scheme_gc *gc, scheme__port *p) {
+  size_t size = scheme_lexer_memory_size(p->lexer);
+  bool ok = true;
+  if (size < p->lexer_size) {
+    scheme__gc_release(gc, NULL, p->lexer_size - size);
+  } else if (size > p->lexer_size) {
+    ok = scheme__gc_try_account(gc, size - p->lexer_size);
+    if (!ok)
+      scheme__gc_account(gc, size - p->lexer_size);
+  }
+  p->lexer_size = size;
+  return ok;
+}
+
+/* Makes the lexer of a port if it has none. */
+static scheme_status ensure_lexer(scheme_gc *gc, scheme__port *p) {
+  if (p->lexer != NULL)
+    return SCHEME_OK;
+  if ((p->lexer = scheme_lexer_new()) == NULL)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  return count_lexer(gc, p) ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+}
+
+scheme_status scheme__port_begin_read(scheme_gc *gc, scheme_value port,
+                                      scheme_lexer **lexer) {
   scheme_status s = check(port, SCHEME_PORT_INPUT, false);
   if (s != SCHEME_OK)
     return s;
   scheme__port *p = port_of(port);
-  if (p->lexer == NULL && (p->lexer = scheme_lexer_new()) == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+  s = ensure_lexer(gc, p);
+  if (s != SCHEME_OK)
+    return s;
   scheme_lexer_restart(p->lexer, p->position, p->after_cr, p->at_start);
   p->fed = 0;
   p->chunk = BUFFER_SIZE;
@@ -769,13 +799,14 @@ scheme_status scheme__port_begin_read(scheme_value port, scheme_lexer **lexer) {
   return SCHEME_OK;
 }
 
-scheme_status scheme__port_fold_case(scheme_value port) {
+scheme_status scheme__port_fold_case(scheme_gc *gc, scheme_value port) {
   scheme_status s = check(port, SCHEME_PORT_INPUT, false);
   if (s != SCHEME_OK)
     return s;
   scheme__port *p = port_of(port);
-  if (p->lexer == NULL && (p->lexer = scheme_lexer_new()) == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
+  s = ensure_lexer(gc, p);
+  if (s != SCHEME_OK)
+    return s;
   scheme_lexer_set_fold_case(p->lexer, true);
   return SCHEME_OK;
 }
@@ -785,6 +816,8 @@ scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
   scheme__port *p = port_of(port);
   for (;;) {
     *tok = scheme_lexer_next(p->lexer);
+    if (!count_lexer(gc, p))
+      return SCHEME_ERROR_OUT_OF_MEMORY;
     if (tok->type != SCHEME_TOKEN_INCOMPLETE)
       return SCHEME_OK;
     if (p->len - p->pos == p->fed) {
@@ -801,7 +834,8 @@ scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
     size_t n = p->len - p->pos - p->fed;
     if (n > p->chunk)
       n = p->chunk;
-    if (!scheme_lexer_feed(p->lexer, p->buffer + p->pos + p->fed, n))
+    bool fed = scheme_lexer_feed(p->lexer, p->buffer + p->pos + p->fed, n);
+    if (!count_lexer(gc, p) || !fed)
       return SCHEME_ERROR_OUT_OF_MEMORY;
     p->fed += n;
     if (p->chunk <= SIZE_MAX / 2)

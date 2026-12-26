@@ -154,6 +154,14 @@ scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
  */
 void scheme_instance_interrupt(scheme_instance *instance);
 
+/**
+ * The bytes the instance holds as counted toward its memory limit, after a
+ * full collection, which takes time in proportion to them. Called during
+ * an evaluation, as from a host procedure, it does not collect, and the
+ * garbage counts, too.
+ */
+size_t scheme_instance_memory(scheme_instance *instance);
+
 /** The exit code a program asked for, after SCHEME_RESULT_EXIT. */
 int scheme_instance_exit_code(const scheme_instance *instance);
 

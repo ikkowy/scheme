@@ -347,12 +347,13 @@ SCHEME__PRIMITIVE(p_string_to_number) {
   if (s != SCHEME_OK)
     return s;
   size_t len = scheme_string_utf8_length(args[0]);
-  uint8_t *text = malloc(len + 1);
+  /* May collect, which updates args. */
+  uint8_t *text = scheme__gc_temp_malloc(scheme__vm_gc(vm), len + 1);
   if (text == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_string_to_utf8(args[0], text);
   s = scheme_number_from_utf8(scheme__vm_gc(vm), text, len, radix, result);
-  free(text);
+  scheme__gc_temp_free(text);
   return s;
 }
 

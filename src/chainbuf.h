@@ -42,6 +42,9 @@ size_t chainbuf_size(const chainbuf *b);
 /** Returns the number of bytes the allocated blocks can hold. */
 size_t chainbuf_capacity(const chainbuf *b);
 
+/** The bytes the buffer occupies, including its own structure. */
+size_t chainbuf_memory_size(const chainbuf *b);
+
 /**
  * Discards all content after the first @p size bytes.
  *

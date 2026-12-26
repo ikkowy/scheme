@@ -398,6 +398,14 @@ static void test_regressions(void) {
              SCHEME_RESULT_OK, "#t\n");
   /* A datum label too large for a table. */
   CHECK_EVAL_HAS(a, "'#18446744073709551615=(1)", SCHEME_RESULT_ERROR, "label");
+  /* Case mappings that change the length in bytes. */
+  CHECK_EVAL(a, "(string-downcase \"\xC4\xB0\")", SCHEME_RESULT_OK,
+             "\"i\xCC\x87\"\n");
+  CHECK_EVAL(a, "(string-upcase \"\xEF\xAC\x80x\")", SCHEME_RESULT_OK,
+             "\"FFX\"\n");
+  CHECK_EVAL(a, "(string-foldcase \"\xC3\x9F\")", SCHEME_RESULT_OK, "\"ss\"\n");
+  CHECK_EVAL(a, "(string-ci=? \"STRASSE\" \"stra\xC3\x9F\x65\")",
+             SCHEME_RESULT_OK, "#t\n");
   CHECK_EVAL(a, "(expt 0 0.0)", SCHEME_RESULT_OK, "1.0\n");
   CHECK_EVAL(a, "(exact (floor (log (expt 10 400))))", SCHEME_RESULT_OK,
              "921\n");
@@ -454,6 +462,20 @@ static void test_small_heap(void) {
       break;
     }
   }
+  scheme_instance_free(a);
+
+  /* What an instance holds, without garbage. */
+  a = scheme_instance_new(NULL);
+  CHECK_EVAL(a, "(define v #f)", SCHEME_RESULT_OK, "");
+  size_t before = scheme_instance_memory(a);
+  CHECK(before > 0);
+  CHECK_EVAL(a, "(define v (make-vector 100000 0)) (make-vector 100000 0) 1",
+             SCHEME_RESULT_OK, "1\n");
+  size_t held = scheme_instance_memory(a);
+  CHECK(held >= before + 100000 * sizeof(void *));
+  CHECK(held < before + 2 * 100000 * sizeof(void *));
+  CHECK_EVAL(a, "(define v #f)", SCHEME_RESULT_OK, "");
+  CHECK_EQ_INT(scheme_instance_memory(a), before);
   scheme_instance_free(a);
 
   /* A host's own key of the hash of names. */

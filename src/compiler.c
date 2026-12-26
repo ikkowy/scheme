@@ -1519,7 +1519,8 @@ static scheme_status rewrite_quasiquote(compiler *c, const parse_task *t,
     return s;
   if (!acyclic || !scheme__list_length(t->form, &length) || length != 2)
     return syntax_error(c, "bad quasiquotation", t->form, t->position);
-  quasi q = {c, t->scope, NULL, 0, 0, {{NULL, 0, NULL}, 0}, scheme_false()};
+  quasi q = {
+      c, t->scope, NULL, 0, 0, {c->gc, {NULL, 0, NULL}, 0}, scheme_false()};
   scheme__rooted_init(c->gc, &q.values);
   s = core(c, KEY_QUOTE, &q.quote_id);
   if (s == SCHEME_OK && !push_qq(&q, QQ_EXPAND, second(t->form), 1))
@@ -1666,7 +1667,7 @@ static scheme_status read_file(compiler *c, const char *path, bool fold_case,
   scheme_status s = scheme_open_input_utf8(c->gc, text, len, &port);
   scheme__gc_temp_free(text);
   if (s == SCHEME_OK && fold_case)
-    s = scheme__port_fold_case(port);
+    s = scheme__port_fold_case(c->gc, port);
   if (s != SCHEME_OK)
     return s;
   source_file *file = malloc(sizeof(*file));

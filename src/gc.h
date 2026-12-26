@@ -140,6 +140,12 @@ void *scheme__gc_temp_malloc(scheme_gc *gc, size_t size);
  */
 void *scheme__gc_temp_realloc(scheme_gc *gc, void *buffer, size_t size);
 
+/**
+ * Like scheme__gc_temp_realloc(), but never collects, like
+ * scheme__gc_try_account(), so that no object moves.
+ */
+void *scheme__gc_temp_try_realloc(scheme_gc *gc, void *buffer, size_t size);
+
 /** Frees a buffer from scheme__gc_temp_malloc(). Accepts NULL. */
 void scheme__gc_temp_free(void *buffer);
 

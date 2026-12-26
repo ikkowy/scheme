@@ -1112,6 +1112,10 @@ void scheme_lexer_free(scheme_lexer *lx) {
   free(lx);
 }
 
+size_t scheme_lexer_memory_size(const scheme_lexer *lx) {
+  return sizeof(*lx) + chainbuf_memory_size(lx->text) + lx->input_cap;
+}
+
 bool scheme_lexer_feed(scheme_lexer *lx, const uint8_t *data, size_t len) {
   assert(!lx->finished);
 

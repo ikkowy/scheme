@@ -110,7 +110,9 @@ SCHEME__PRIMITIVE(p_vector_to_string) {
   if (s != SCHEME_OK)
     return s;
   size_t n = end - start;
-  unicode_codepoint *cps = malloc((n > 0 ? n : 1) * sizeof(*cps));
+  /* May collect, which updates args. */
+  unicode_codepoint *cps =
+      scheme__gc_temp_malloc(scheme__vm_gc(vm), (n > 0 ? n : 1) * sizeof(*cps));
   if (cps == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   for (size_t k = 0; k < n && s == SCHEME_OK; k++) {
@@ -123,7 +125,7 @@ SCHEME__PRIMITIVE(p_vector_to_string) {
   if (s == SCHEME_OK)
     s = scheme__out_of_memory_unless(
         scheme_make_string_codepoints(scheme__vm_gc(vm), cps, n, result));
-  free(cps);
+  scheme__gc_temp_free(cps);
   return s;
 }
 

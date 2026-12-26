@@ -93,6 +93,9 @@ scheme_lexer *scheme_lexer_new(void);
 /** Releases the lexer and its buffers. Accepts NULL. */
 void scheme_lexer_free(scheme_lexer *lx);
 
+/** The bytes the lexer and its buffers hold between calls. */
+size_t scheme_lexer_memory_size(const scheme_lexer *lx);
+
 /**
  * Appends a chunk of input. The data is copied.
  *

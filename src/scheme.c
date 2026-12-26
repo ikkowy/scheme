@@ -181,6 +181,12 @@ void scheme_instance_interrupt(scheme_instance *instance) {
   scheme__budget_interrupt(scheme__gc_budget(instance->gc));
 }
 
+size_t scheme_instance_memory(scheme_instance *instance) {
+  if (!instance->evaluating)
+    scheme_gc_collect(instance->gc);
+  return scheme_gc_allocated_bytes(instance->gc);
+}
+
 int scheme_instance_exit_code(const scheme_instance *instance) {
   return scheme_vm_exit_code(instance->vm);
 }

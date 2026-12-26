@@ -68,13 +68,14 @@ SCHEME__PRIMITIVE(p_get_environment_variable) {
   if (s != SCHEME_OK)
     return s;
   size_t len = scheme_string_utf8_length(args[0]);
-  char *name = malloc(len + 1);
+  /* May collect, which updates args. */
+  char *name = scheme__gc_temp_malloc(scheme__vm_gc(vm), len + 1);
   if (name == NULL)
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_string_to_utf8(args[0], (uint8_t *)name);
   name[len] = '\0';
   const char *value = strlen(name) == len ? getenv(name) : NULL;
-  free(name);
+  scheme__gc_temp_free(name);
   *result = scheme_false();
   return value == NULL ? SCHEME_OK
                        : scheme__out_of_memory_unless(

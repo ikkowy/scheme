@@ -164,7 +164,8 @@ static size_t object_size(const scheme__object *obj) {
   case SCHEME_TYPE_COMPNUM:
     return sizeof(scheme__compnum);
   case SCHEME_TYPE_PORT:
-    return sizeof(scheme__port) + ((const scheme__port *)obj)->cap;
+    return sizeof(scheme__port) + ((const scheme__port *)obj)->cap +
+           ((const scheme__port *)obj)->lexer_size;
   case SCHEME_TYPE_CLOSURE:
     return sizeof(scheme__closure) +
            ((const scheme__closure *)obj)->count * sizeof(scheme_value);
@@ -1011,13 +1012,16 @@ void *scheme__gc_temp_malloc(scheme_gc *gc, size_t size) {
   return scheme__gc_temp_realloc(gc, NULL, size);
 }
 
-void *scheme__gc_temp_realloc(scheme_gc *gc, void *buffer, size_t size) {
+static void *temp_realloc(scheme_gc *gc, void *buffer, size_t size,
+                          bool may_collect) {
   temp_header *old = buffer != NULL ? (temp_header *)buffer - 1 : NULL;
   size_t old_size = old != NULL ? old->h.size : 0;
   if (size > SIZE_MAX - sizeof(temp_header))
     return NULL;
   size += sizeof(temp_header);
-  if (size > old_size && !scheme__gc_charge(gc, size - old_size))
+  if (size > old_size &&
+      !(may_collect ? scheme__gc_charge(gc, size - old_size)
+                    : scheme__gc_try_account(gc, size - old_size)))
     return NULL;
   temp_header *p = realloc(old, size);
   if (p == NULL) {
@@ -1030,6 +1034,14 @@ void *scheme__gc_temp_realloc(scheme_gc *gc, void *buffer, size_t size) {
   p->h.gc = gc;
   p->h.size = size;
   return p + 1;
+}
+
+void *scheme__gc_temp_realloc(scheme_gc *gc, void *buffer, size_t size) {
+  return temp_realloc(gc, buffer, size, true);
+}
+
+void *scheme__gc_temp_try_realloc(scheme_gc *gc, void *buffer, size_t size) {
+  return temp_realloc(gc, buffer, size, false);
 }
 
 void scheme__gc_temp_free(void *buffer) {

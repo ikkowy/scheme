@@ -79,6 +79,10 @@ size_t chainbuf_capacity(const chainbuf *b) {
   return block_start(b->block_count);
 }
 
+size_t chainbuf_memory_size(const chainbuf *b) {
+  return sizeof(*b) + chainbuf_capacity(b);
+}
+
 void chainbuf_truncate(chainbuf *b, size_t size) {
   assert(size <= b->size);
   b->size = size;

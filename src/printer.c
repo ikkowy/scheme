@@ -331,7 +331,8 @@ static scheme_status find_labels(scheme_gc *gc, scheme_value datum, bool shared,
   if (!is_compound(datum))
     return SCHEME_OK;
   idmap *marks = idmap_new_counted(scheme__gc_counter(gc));
-  visit *stack = malloc(64 * sizeof(*stack));
+  /* The printer puts off collections, so nothing moves. */
+  visit *stack = scheme__gc_temp_try_realloc(gc, NULL, 64 * sizeof(*stack));
   size_t depth = 0, cap = 64;
   bool ok =
       marks != NULL && stack != NULL && idmap_put(marks, datum, IN_PROGRESS);
@@ -354,7 +355,10 @@ static scheme_status find_labels(scheme_gc *gc, scheme_value datum, bool shared,
       continue;
     }
     if (depth == cap) {
-      visit *bigger = realloc(stack, cap * 2 * sizeof(*stack));
+      visit *bigger =
+          cap <= SIZE_MAX / 2 / sizeof(*stack)
+              ? scheme__gc_temp_try_realloc(gc, stack, cap * 2 * sizeof(*stack))
+              : NULL;
       if (bigger == NULL) {
         ok = false;
         break;
@@ -365,7 +369,7 @@ static scheme_status find_labels(scheme_gc *gc, scheme_value datum, bool shared,
     ok = idmap_put(marks, c, IN_PROGRESS);
     stack[depth++] = (visit){c, 0};
   }
-  free(stack);
+  scheme__gc_temp_free(stack);
   idmap_free(marks);
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
 }
@@ -379,6 +383,7 @@ typedef struct {
 } task;
 
 typedef struct {
+  scheme_gc *gc;
   task *items;
   size_t depth;
   size_t cap;
@@ -388,7 +393,10 @@ static bool push_task(tasks *t, task_kind kind, scheme_value value,
                       size_t index) {
   if (t->depth == t->cap) {
     size_t n = t->cap != 0 ? t->cap * 2 : 64;
-    task *items = realloc(t->items, n * sizeof(*items));
+    task *items =
+        n <= SIZE_MAX / sizeof(*items)
+            ? scheme__gc_temp_try_realloc(t->gc, t->items, n * sizeof(*items))
+            : NULL;
     if (items == NULL)
       return false;
     t->items = items;
@@ -428,7 +436,7 @@ static bool write_label(output *o, idmap *labels, scheme_value v,
 
 static void write_datum(output *o, scheme_value datum, idmap *labels,
                         bool display) {
-  tasks t = {NULL, 0, 0};
+  tasks t = {o->gc, NULL, 0, 0};
   size_t count = 0;
   if (!push_task(&t, TASK_VALUE, datum, 0))
     o->status = SCHEME_ERROR_OUT_OF_MEMORY;
@@ -482,7 +490,7 @@ static void write_datum(output *o, scheme_value datum, idmap *labels,
     if (!ok)
       o->status = SCHEME_ERROR_OUT_OF_MEMORY;
   }
-  free(t.items);
+  scheme__gc_temp_free(t.items);
 }
 
 scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,

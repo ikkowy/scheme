@@ -86,7 +86,11 @@ static scheme_status is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
           ok = idmap_put(parents, rx, ry) && idmap_put(parents, ry, ry);
           while (ok && cap - depth < 2 * n) {
             size_t c = cap != 0 ? cap * 2 : 64;
-            scheme_value *p = realloc(stack, c * sizeof(*p));
+            /* The values here have no root, so nothing may collect. */
+            scheme_value *p =
+                c <= SIZE_MAX / sizeof(*p)
+                    ? scheme__gc_temp_try_realloc(gc, stack, c * sizeof(*p))
+                    : NULL;
             ok = p != NULL;
             if (ok) {
               stack = p;
@@ -113,7 +117,7 @@ static scheme_status is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
     y = stack[--depth];
     x = stack[--depth];
   }
-  free(stack);
+  scheme__gc_temp_free(stack);
   idmap_free(parents);
   *out = equal;
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;

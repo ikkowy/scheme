@@ -65,6 +65,7 @@ scheme_value scheme__identifier_symbol(scheme_value v);
 
 /** A growable array of values that is a root of the collector. */
 typedef struct {
+  scheme_gc *gc;
   scheme__gc_root root;
   size_t cap;
 } scheme__rooted;

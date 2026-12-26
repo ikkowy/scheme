@@ -658,7 +658,7 @@ scheme_status scheme_read(scheme_gc *gc, scheme_value port,
   r.gc = gc;
   r.port = port;
   r.error = error;
-  scheme_status s = scheme__port_begin_read(port, &r.lexer);
+  scheme_status s = scheme__port_begin_read(gc, port, &r.lexer);
   if (s != SCHEME_OK) {
     scheme__gc_allow(gc);
     return s;
