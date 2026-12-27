@@ -20,6 +20,7 @@ endif()
 #   CC=clang cmake -DSCHEME_FUZZ=ON -DSCHEME_SANITIZE=ON <source dir>
 #   ./fuzz_reader -dict=<source dir>/fuzz/scheme.dict <corpus dir>
 #   ./fuzz_eval -len_control=0 -fork=2 -ignore_ooms=1 -ignore_timeouts=1 <corpus>
+#   ./fuzz_api -fork=2 -ignore_ooms=1 -ignore_timeouts=1 <corpus dir>
 option(SCHEME_FUZZ "Build the fuzz targets" OFF)
 if(SCHEME_FUZZ)
     add_compile_options(-fsanitize=fuzzer-no-link)
@@ -170,7 +171,7 @@ add_test(NAME program_error
 set_tests_properties(program_error PROPERTIES WILL_FAIL TRUE)
 
 if(SCHEME_FUZZ)
-    foreach(target lexer reader number eval)
+    foreach(target lexer reader number eval api)
         add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
         target_link_libraries(fuzz_${target} PRIVATE scheme_core)
         target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)

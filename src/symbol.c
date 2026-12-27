@@ -76,8 +76,9 @@ static size_t find_slot(const scheme__symbol_table *table, size_t hash,
   size_t i = hash & mask;
   for (;;) {
     const scheme__symbol *sym = table->slots[i];
+    /* An empty name may come without bytes, as NULL. */
     if (sym == NULL || (sym->hash == hash && sym->len == len &&
-                        memcmp(sym->name, name, len) == 0))
+                        (len == 0 || memcmp(sym->name, name, len) == 0)))
       return i;
     i = (i + 1) & mask;
   }
