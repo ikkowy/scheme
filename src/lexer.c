@@ -1227,7 +1227,8 @@ void scheme_lexer_restart(scheme_lexer *lx, scheme_lexer_position position,
 
 const uint8_t *scheme_lexer_pending_input(const scheme_lexer *lx, size_t *len) {
   *len = lx->input_len - lx->cur.pos;
-  return lx->input + lx->cur.pos;
+  /* Before any input, which adding even 0 to NULL leaves undefined. */
+  return lx->input != NULL ? lx->input + lx->cur.pos : NULL;
 }
 
 void scheme_lexer_set_fold_case(scheme_lexer *lx, bool fold_case) {
