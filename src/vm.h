@@ -62,14 +62,19 @@ int scheme_vm_exit_code(const scheme_vm *vm);
 /** The object raised by the last evaluation that was not handled. */
 scheme_value scheme_vm_raised(const scheme_vm *vm);
 
+/** The slots of each entry of a trace. */
+enum { SCHEME__TRACE_SLOTS = 6 };
+
 /**
  * The calls that led to where the last evaluation failed, if an exception
  * was not handled or a limit or an interrupt ended it, innermost first;
  * #f if there are none or memory was short. Calls in tail position leave
  * none. A vector: the number of calls left out after the entries, then for
- * each entry the procedure's name, a symbol or #f, or #t for a top-level
- * form, the name of the file, a symbol or #f, the line and column of the
- * call or of where it failed, and how often it repeats.
+ * each entry SCHEME__TRACE_SLOTS slots: the procedure's name, a symbol or
+ * #f, or #t for a top-level form, the name of the file, a symbol or #f, the
+ * line and column of the call or of where it failed, how often it repeats,
+ * and how many entries do so with it: 1 alone, more for a cycle of calls
+ * as mutual recursion makes, which then has 0 in the entries after.
  */
 scheme_value scheme_vm_trace(const scheme_vm *vm);
 

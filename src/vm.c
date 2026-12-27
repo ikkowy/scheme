@@ -31,7 +31,9 @@ enum {
   /* Room for raising the error when the stack overflows. */
   STACK_RESERVE = 4096,
   /* Entries of a trace; the calls beyond are only counted. */
-  TRACE_ENTRIES = 20
+  TRACE_ENTRIES = 20,
+  /* The most calls a cycle in a trace takes. */
+  TRACE_CYCLE = 4
 };
 
 #define DEFAULT_STACK_LIMIT ((size_t)1 << 24)
@@ -186,47 +188,105 @@ static scheme_lexer_position current_position(const scheme_vm *vm,
   }
 }
 
+/* A call of a trace; code and the symbol of its file never move. */
+typedef struct {
+  const scheme__code *code;
+  size_t pc;
+  scheme_lexer_position position;
+  scheme_value file;
+  size_t repeats;
+  size_t span; /* as scheme_vm_trace() tells */
+} trace_entry;
+
 /*
- * Walks the calls with a source position from the running instruction up,
- * putting the first TRACE_ENTRIES of them into trace, if not #f, as
- * scheme_vm_trace() tells, and counts them. A call that repeats the one
- * before, as recursion makes, adds to its count.
+ * The calls of a trace as they are walked, with room for a cycle to show
+ * twice before it folds up.
  */
-static void walk_trace(scheme_vm *vm, scheme_value trace, size_t *entries,
-                       size_t *omitted) {
-  const scheme__code *code = vm->code, *last = NULL;
-  size_t pc = vm->insn, fp = vm->fp, last_pc = 0, n = 0, more = 0;
-  size_t repeats = 0;
-  for (;;) {
-    scheme_lexer_position p;
-    scheme_value file;
-    if (find_line(code, pc, &p, &file)) {
-      if (code == last && pc == last_pc) {
-        if (more > 0)
-          more++;
-        else
-          repeats++;
-      } else if (n < TRACE_ENTRIES) {
-        n++;
-        repeats = 1;
-        if (!scheme_is_false(trace)) {
-          size_t at = 1 + 5 * (n - 1);
-          scheme_vector_set(vm->gc, trace, at, code->name);
-          scheme_vector_set(vm->gc, trace, at + 1, file);
-          scheme_vector_set(vm->gc, trace, at + 2,
-                            scheme_make_fixnum((intptr_t)p.line));
-          scheme_vector_set(vm->gc, trace, at + 3,
-                            scheme_make_fixnum((intptr_t)p.column));
-        }
-      } else {
-        more++;
-      }
-      if (n > 0 && more == 0 && !scheme_is_false(trace))
-        scheme_vector_set(vm->gc, trace, 5 * n,
-                          scheme_make_fixnum((intptr_t)repeats));
-      last = code;
-      last_pc = pc;
+typedef struct {
+  trace_entry items[TRACE_ENTRIES + 2 * TRACE_CYCLE];
+  size_t len;
+  size_t omitted;
+  /* Where the entries after the last cycle start. */
+  size_t open;
+  /* The cycle ending the entries, if any, and how much of it came again. */
+  size_t cycle;
+  size_t matched;
+  bool full;
+} trace_walk;
+
+static bool same_call(const trace_entry *a, const trace_entry *b) {
+  return a->code == b->code && a->pc == b->pc;
+}
+
+static void add_entry(trace_walk *w, const trace_entry *e) {
+  if (w->full || w->len == sizeof(w->items) / sizeof(*w->items)) {
+    w->full = true;
+    w->omitted++;
+    return;
+  }
+  w->items[w->len] = *e;
+  w->items[w->len].repeats = 1;
+  w->items[w->len].span = 1;
+  w->len++;
+  /* The shortest cycle that shows twice at the end folds up. */
+  for (size_t k = 1; k <= TRACE_CYCLE && 2 * k <= w->len - w->open; k++) {
+    size_t i = 0;
+    while (i < k &&
+           same_call(&w->items[w->len - 2 * k + i], &w->items[w->len - k + i]))
+      i++;
+    if (i == k) {
+      w->len -= k;
+      w->cycle = w->len - k;
+      w->items[w->cycle].repeats = 2;
+      w->items[w->cycle].span = k;
+      for (size_t j = 1; j < k; j++)
+        w->items[w->cycle + j].span = 0;
+      w->open = w->len;
+      w->matched = 0;
+      return;
     }
+  }
+}
+
+/* Ends the cycle at the end, keeping the calls that only began it again. */
+static void end_cycle(trace_walk *w) {
+  size_t start = w->cycle, matched = w->matched;
+  w->matched = 0;
+  w->cycle = SIZE_MAX;
+  for (size_t j = 0; j < matched; j++) {
+    trace_entry e = w->items[start + j];
+    add_entry(w, &e);
+  }
+}
+
+static void add_call(trace_walk *w, const trace_entry *e) {
+  if (w->cycle != SIZE_MAX) {
+    size_t span = w->items[w->cycle].span;
+    if (same_call(&w->items[w->cycle + w->matched], e)) {
+      if (++w->matched == span) {
+        w->items[w->cycle].repeats++;
+        w->matched = 0;
+      }
+      return;
+    }
+    end_cycle(w);
+  }
+  add_entry(w, e);
+}
+
+/*
+ * Walks the calls with a source position from the running instruction up.
+ * A call that repeats the one before, as recursion makes, adds to its
+ * count, and so does a cycle of calls, as mutual recursion makes.
+ */
+static void walk_trace(scheme_vm *vm, trace_walk *w) {
+  const scheme__code *code = vm->code;
+  size_t pc = vm->insn, fp = vm->fp;
+  *w = (trace_walk){.cycle = SIZE_MAX};
+  for (;;) {
+    trace_entry e = {code, pc, NO_POSITION, scheme_false(), 1, 1};
+    if (find_line(code, pc, &e.position, &e.file))
+      add_call(w, &e);
     if (fp < 3)
       break;
     scheme_value closure = STACK[fp - 3];
@@ -236,22 +296,39 @@ static void walk_trace(scheme_vm *vm, scheme_value trace, size_t *entries,
     pc = fixnum_index(STACK[fp - 1]) - 1;
     fp = fixnum_index(STACK[fp - 2]);
   }
-  *entries = n;
-  *omitted = more;
+  if (w->cycle != SIZE_MAX)
+    end_cycle(w);
 }
 
 /* Keeps the trace of the running instruction; none if memory is short. */
 static void note_trace(scheme_vm *vm) {
-  size_t entries, omitted;
   vm->regs[REG_TRACE] = scheme_false();
-  walk_trace(vm, scheme_false(), &entries, &omitted);
+  trace_walk w;
+  walk_trace(vm, &w);
+  /* The first TRACE_ENTRIES entries, with all of a cycle they begin. */
+  size_t n = 0;
+  while (n < w.len && n < TRACE_ENTRIES)
+    n += w.items[n].span;
+  for (size_t k = n; k < w.len; k++)
+    w.omitted += w.items[k].span * w.items[k].repeats;
   scheme_value trace;
-  if (entries == 0 ||
-      !scheme_make_vector(vm->gc, 1 + 5 * entries, scheme_false(), &trace))
+  if (n == 0 || !scheme_make_vector(vm->gc, 1 + SCHEME__TRACE_SLOTS * n,
+                                    scheme_false(), &trace))
     return;
-  /* The collection the vector may have taken moves no stack slot. */
-  walk_trace(vm, trace, &entries, &omitted);
-  scheme_vector_set(vm->gc, trace, 0, scheme_make_fixnum((intptr_t)omitted));
+  scheme_vector_set(vm->gc, trace, 0, scheme_make_fixnum((intptr_t)w.omitted));
+  for (size_t k = 0; k < n; k++) {
+    const trace_entry *e = &w.items[k];
+    scheme_value slots[SCHEME__TRACE_SLOTS] = {
+        e->code->name,
+        e->file,
+        scheme_make_fixnum((intptr_t)e->position.line),
+        scheme_make_fixnum((intptr_t)e->position.column),
+        scheme_make_fixnum((intptr_t)e->repeats),
+        scheme_make_fixnum((intptr_t)e->span)};
+    for (size_t j = 0; j < SCHEME__TRACE_SLOTS; j++)
+      scheme_vector_set(vm->gc, trace, 1 + SCHEME__TRACE_SLOTS * k + j,
+                        slots[j]);
+  }
   vm->regs[REG_TRACE] = trace;
 }
 

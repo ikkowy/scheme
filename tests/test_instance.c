@@ -421,6 +421,13 @@ static void test_regressions(void) {
                  "unbound variable %set-handlers!");
   CHECK_EVAL_HAS(a, "(eval '%libraries (interaction-environment))",
                  SCHEME_RESULT_ERROR, "unbound variable %libraries");
+  /* Nor can a program name a file it did not open in its errors. */
+  CHECK_EVAL_HAS(a,
+                 "(%compile-next (open-input-string \"(car 1)\")"
+                 " (interaction-environment) \"other.scm\")",
+                 SCHEME_RESULT_ERROR, "unbound variable %compile-next");
+  CHECK_EVAL_HAS(a, "(eval '%compile-next (scheme-report-environment 5))",
+                 SCHEME_RESULT_ERROR, "unbound variable %compile-next");
   CHECK_EVAL(a, "(guard (e (#t 'handled)) (raise 1))", SCHEME_RESULT_OK,
              "handled\n");
   /* What a compiled program never got to run changes nothing. */
@@ -626,12 +633,40 @@ static void test_traces(void) {
              "(p 30)",
              SCHEME_RESULT_ERROR,
              "1:27: error: car: wrong type of argument 0\n"
-             "  1:27: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
-             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
-             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
-             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
-             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
-             "  and 41 more calls");
+             "  1:27: in p\n  2:20: in q\n  1:40: in p\n"
+             "  the 2 calls above, 30 times");
+  /* A cycle of three, and one that only begins again at the end. */
+  CHECK_EVAL(a,
+             "(define (a n) (if (= n 0) (car n) (+ 1 (b n))))\n"
+             "(define (b n) (+ 1 (c n)))\n"
+             "(define (c n) (+ 1 (a (- n 1))))\n"
+             "(list (a 10))",
+             SCHEME_RESULT_ERROR,
+             "1:27: error: car: wrong type of argument 0\n"
+             "  1:27: in a\n  3:20: in c\n  2:20: in b\n  1:40: in a\n"
+             "  the 3 calls above, 10 times\n"
+             "  4:7: at top level");
+  CHECK_EVAL(a, "(list (q 5))", SCHEME_RESULT_ERROR,
+             "1:27: error: car: wrong type of argument 0\n"
+             "  1:27: in p\n  2:20: in q\n  1:40: in p\n"
+             "  the 2 calls above, 5 times\n"
+             "  2:20: in q\n"
+             "  1:7: at top level");
+  /* A cycle that begins the 20th entry is kept whole. */
+  char program[2048];
+  size_t len = 0;
+  for (int k = 0; k < 17; k++)
+    len += (size_t)snprintf(program + len, sizeof(program) - len,
+                            "(define (f%d) (+ 1 (f%d)))\n", k, k + 1);
+  snprintf(program + len, sizeof(program) - len,
+           "(define (f17) (car 0))\n"
+           "(define (p n) (if (= n 0) (+ 1 (f0)) (+ 1 (q (- n 1)))))\n"
+           "(define (r n) (if (= n 0) (p 4) (+ 1 (r (- n 1)))))\n"
+           "(list (r 7))");
+  CHECK_EVAL_HAS(a, program, SCHEME_RESULT_ERROR,
+                 "  1:19: in f0\n  19:32: in p\n  2:20: in q\n"
+                 "  19:43: in p\n  the 2 calls above, 4 times\n"
+                 "  and 8 more calls");
   /* Where a limit stopped the program. */
   CHECK_EVAL_HAS(a, "(define (s) (+ 1 (s)))\n(s)", SCHEME_RESULT_STEP_LIMIT,
                  "step limit reached\n  1:18: in s, ");

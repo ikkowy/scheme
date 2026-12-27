@@ -4,6 +4,7 @@
 #include "printer.h"
 #include "symbol.h"
 #include "vector.h"
+#include "vm.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -113,22 +114,30 @@ scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
                                    scheme_value trace, const char *main) {
   if (!scheme_is_vector(trace))
     return SCHEME_OK;
-  size_t entries = (scheme_vector_length(trace) - 1) / 5;
+  enum { SLOTS = SCHEME__TRACE_SLOTS };
+  size_t entries = (scheme_vector_length(trace) - 1) / SLOTS;
   size_t omitted = (size_t)scheme_fixnum_value(scheme_vector_ref(trace, 0));
   if (entries == 1 && omitted == 0 &&
       scheme_is_eq(scheme_vector_ref(trace, 1), scheme_true()) &&
-      scheme_fixnum_value(scheme_vector_ref(trace, 5)) == 1)
+      scheme_fixnum_value(scheme_vector_ref(trace, SLOTS - 1)) == 1)
     return SCHEME_OK;
   SCHEME_GC_PROTECT(gc, trace);
   scheme_status s = SCHEME_OK;
+  /* The entries of a cycle still to come, and how often it repeats. */
+  size_t cycle_left = 0, cycle_span = 0, cycle_repeats = 0;
   for (size_t k = 0; k < entries && s == SCHEME_OK; k++) {
-    size_t at = 1 + 5 * k;
+    size_t at = 1 + SLOTS * k;
     scheme_value name = scheme_vector_ref(trace, at);
     scheme_lexer_position p = {
         (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 2)),
         (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 3))};
     size_t repeats =
         (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 4));
+    size_t span = (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 5));
+    if (span > 1) {
+      cycle_left = cycle_span = span;
+      cycle_repeats = repeats;
+    }
     s = scheme__report_text(gc, port, "\n  ");
     if (s == SCHEME_OK)
       s = report_place(gc, port, scheme_vector_ref(trace, at + 1), p, main);
@@ -140,8 +149,13 @@ scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
       s = scheme__report_text(
           gc, port, scheme_is_false(name) ? "in a lambda" : "at top level");
     }
-    if (s == SCHEME_OK && repeats > 1)
+    if (s == SCHEME_OK && span == 1 && repeats > 1)
       s = report_count(gc, port, ", %zu times", repeats);
+    if (s == SCHEME_OK && cycle_left > 0 && --cycle_left == 0) {
+      s = report_count(gc, port, "\n  the %zu calls above", cycle_span);
+      if (s == SCHEME_OK)
+        s = report_count(gc, port, ", %zu times", cycle_repeats);
+    }
   }
   if (s == SCHEME_OK && omitted > 0)
     s = report_count(gc, port, "\n  and %zu more calls", omitted);
