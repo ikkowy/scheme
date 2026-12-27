@@ -310,18 +310,18 @@ static scheme_status report(scheme_instance *instance, scheme_status s,
     return scheme__report_syntax_error(gc, port, syntax_error);
   case SCHEME_ERROR_UNCAUGHT: {
     scheme_status r =
-        scheme__report_raised(gc, port, scheme_vm_raised(instance->vm));
-    return r == SCHEME_OK
-               ? scheme__report_trace(gc, port, scheme_vm_trace(instance->vm))
-               : r;
+        scheme__report_raised(gc, port, scheme_vm_raised(instance->vm), NULL);
+    return r == SCHEME_OK ? scheme__report_trace(
+                                gc, port, scheme_vm_trace(instance->vm), NULL)
+                          : r;
   }
   case SCHEME_ERROR_STEP_LIMIT:
   case SCHEME_ERROR_TIMEOUT:
   case SCHEME_ERROR_INTERRUPTED: {
     scheme_status r = scheme__report_text(gc, port, ending_text(s));
-    return r == SCHEME_OK
-               ? scheme__report_trace(gc, port, scheme_vm_trace(instance->vm))
-               : r;
+    return r == SCHEME_OK ? scheme__report_trace(
+                                gc, port, scheme_vm_trace(instance->vm), NULL)
+                          : r;
   }
   default:
     return scheme__report_text(gc, port, ending_text(s));

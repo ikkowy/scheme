@@ -22,6 +22,7 @@ typedef struct {
   scheme_value message;
   scheme_value irritants;         /* a list */
   scheme_lexer_position position; /* where it was raised; line 0 if unknown */
+  scheme_value file;              /* the name of its file, a symbol, or #f */
 } scheme__error_object;
 
 static inline bool scheme_is_error_object(scheme_value v) {
@@ -37,7 +38,7 @@ static inline scheme__error_object *scheme__error_object_of(scheme_value v) {
 /** @return false if memory is exhausted; *out is then unchanged. */
 bool scheme_make_error_object(scheme_gc *gc, scheme_error_kind kind,
                               scheme_value message, scheme_value irritants,
-                              scheme_lexer_position position,
+                              scheme_lexer_position position, scheme_value file,
                               scheme_value *out);
 
 static inline scheme_error_kind scheme_error_object_kind(scheme_value v) {
@@ -55,6 +56,10 @@ static inline scheme_value scheme_error_object_irritants(scheme_value v) {
 static inline scheme_lexer_position
 scheme_error_object_position(scheme_value v) {
   return scheme__error_object_of(v)->position;
+}
+
+static inline scheme_value scheme_error_object_file(scheme_value v) {
+  return scheme__error_object_of(v)->file;
 }
 
 #endif

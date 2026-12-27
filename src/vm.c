@@ -138,8 +138,9 @@ static size_t frame_need(const scheme__code *code, size_t fp) {
          code->max_depth;
 }
 
+/* The position of the instruction at pc, and the name of its file or #f. */
 static bool find_line(const scheme__code *code, size_t pc,
-                      scheme_lexer_position *out) {
+                      scheme_lexer_position *out, scheme_value *file) {
   size_t lo = 0, hi = code->line_count;
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
@@ -150,6 +151,9 @@ static bool find_line(const scheme__code *code, size_t pc,
     } else {
       out->line = code->lines[mid].line;
       out->column = code->lines[mid].column;
+      *file = code->lines[mid].file != SCHEME__NO_FILE
+                  ? constant(code, code->lines[mid].file)
+                  : scheme_false();
       return true;
     }
   }
@@ -158,15 +162,17 @@ static bool find_line(const scheme__code *code, size_t pc,
 
 /*
  * The source position of the running instruction, or of the nearest call
- * up the stack that has one.
+ * up the stack that has one, with the name of its file or #f.
  */
-static scheme_lexer_position current_position(const scheme_vm *vm) {
+static scheme_lexer_position current_position(const scheme_vm *vm,
+                                              scheme_value *file) {
   const scheme__code *code = vm->code;
   size_t pc = vm->insn;
   size_t fp = vm->fp;
   scheme_lexer_position p;
+  *file = scheme_false();
   for (;;) {
-    if (find_line(code, pc, &p))
+    if (find_line(code, pc, &p, file))
       return p;
     if (fp < 3)
       return NO_POSITION;
@@ -192,7 +198,8 @@ static void walk_trace(scheme_vm *vm, scheme_value trace, size_t *entries,
   size_t repeats = 0;
   for (;;) {
     scheme_lexer_position p;
-    if (find_line(code, pc, &p)) {
+    scheme_value file;
+    if (find_line(code, pc, &p, &file)) {
       if (code == last && pc == last_pc) {
         if (more > 0)
           more++;
@@ -202,18 +209,19 @@ static void walk_trace(scheme_vm *vm, scheme_value trace, size_t *entries,
         n++;
         repeats = 1;
         if (!scheme_is_false(trace)) {
-          size_t at = 1 + 4 * (n - 1);
+          size_t at = 1 + 5 * (n - 1);
           scheme_vector_set(vm->gc, trace, at, code->name);
-          scheme_vector_set(vm->gc, trace, at + 1,
-                            scheme_make_fixnum((intptr_t)p.line));
+          scheme_vector_set(vm->gc, trace, at + 1, file);
           scheme_vector_set(vm->gc, trace, at + 2,
+                            scheme_make_fixnum((intptr_t)p.line));
+          scheme_vector_set(vm->gc, trace, at + 3,
                             scheme_make_fixnum((intptr_t)p.column));
         }
       } else {
         more++;
       }
       if (n > 0 && more == 0 && !scheme_is_false(trace))
-        scheme_vector_set(vm->gc, trace, 4 * n,
+        scheme_vector_set(vm->gc, trace, 5 * n,
                           scheme_make_fixnum((intptr_t)repeats));
       last = code;
       last_pc = pc;
@@ -238,7 +246,7 @@ static void note_trace(scheme_vm *vm) {
   walk_trace(vm, scheme_false(), &entries, &omitted);
   scheme_value trace;
   if (entries == 0 ||
-      !scheme_make_vector(vm->gc, 1 + 4 * entries, scheme_false(), &trace))
+      !scheme_make_vector(vm->gc, 1 + 5 * entries, scheme_false(), &trace))
     return;
   /* The collection the vector may have taken moves no stack slot. */
   walk_trace(vm, trace, &entries, &omitted);
@@ -290,10 +298,12 @@ static scheme_status raise_error(scheme_vm *vm, scheme_error_kind kind,
   size_t len = strlen(message);
   while (len > 0 && !unicode_is_valid_utf8((const uint8_t *)message, len))
     len--;
-  scheme_value text, obj;
+  scheme_value text, obj, file;
+  scheme_lexer_position p = current_position(vm, &file);
+  /* The name of the file is a symbol of the code, which never moves. */
   if (!scheme_make_string_utf8(vm->gc, (const uint8_t *)message, len, &text) ||
-      !scheme_make_error_object(vm->gc, kind, text, vm->regs[REG_TEMP],
-                                current_position(vm), &obj))
+      !scheme_make_error_object(vm->gc, kind, text, vm->regs[REG_TEMP], p, file,
+                                &obj))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   vm->regs[REG_TEMP] = scheme_false();
   return raise_object(vm, obj);
@@ -1707,6 +1717,7 @@ scheme_status scheme_vm_set_command_line(scheme_vm *vm, int argc,
   return SCHEME_OK;
 }
 
-scheme_lexer_position scheme__vm_position(const scheme_vm *vm) {
-  return current_position(vm);
+scheme_lexer_position scheme__vm_position(const scheme_vm *vm,
+                                          scheme_value *file) {
+  return current_position(vm, file);
 }

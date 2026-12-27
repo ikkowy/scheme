@@ -45,7 +45,10 @@ typedef struct {
   uint32_t pc;
   uint32_t line;
   uint32_t column;
+  uint32_t file; /* the constant naming the file, or SCHEME__NO_FILE */
 } scheme__line;
+
+#define SCHEME__NO_FILE UINT32_MAX
 
 typedef struct {
   scheme__object header;

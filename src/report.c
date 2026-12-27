@@ -22,6 +22,28 @@ scheme_status scheme__report_text(scheme_gc *gc, scheme_value port,
   return scheme_write_utf8(gc, port, (const uint8_t *)text, strlen(text));
 }
 
+/*
+ * Writes "file:line:column: ", without the file if it is #f or main, or
+ * nothing if the line is 0. The file is a symbol, which never moves.
+ */
+static scheme_status report_place(scheme_gc *gc, scheme_value port,
+                                  scheme_value file, scheme_lexer_position p,
+                                  const char *main) {
+  if (p.line == 0)
+    return SCHEME_OK;
+  scheme_status s = SCHEME_OK;
+  if (scheme_is_symbol(file)) {
+    size_t len;
+    const uint8_t *name = scheme_symbol_name_utf8(file, &len);
+    if (main == NULL || strlen(main) != len || memcmp(main, name, len) != 0) {
+      s = scheme_write_utf8(gc, port, name, len);
+      if (s == SCHEME_OK)
+        s = scheme__report_text(gc, port, ":");
+    }
+  }
+  return s == SCHEME_OK ? scheme__report_position(gc, port, p) : s;
+}
+
 scheme_status scheme__report_syntax_error(scheme_gc *gc, scheme_value port,
                                           const scheme_syntax_error *e) {
   scheme_value form = e->form;
@@ -40,7 +62,7 @@ scheme_status scheme__report_syntax_error(scheme_gc *gc, scheme_value port,
 }
 
 scheme_status scheme__report_raised(scheme_gc *gc, scheme_value port,
-                                    scheme_value obj) {
+                                    scheme_value obj, const char *main) {
   SCHEME_GC_PROTECT(gc, obj);
   scheme_status s;
   if (!scheme_is_error_object(obj)) {
@@ -50,7 +72,8 @@ scheme_status scheme__report_raised(scheme_gc *gc, scheme_value port,
     SCHEME_GC_UNPROTECT(gc, obj);
     return s;
   }
-  s = scheme__report_position(gc, port, scheme_error_object_position(obj));
+  s = report_place(gc, port, scheme_error_object_file(obj),
+                   scheme_error_object_position(obj), main);
   if (s == SCHEME_OK)
     s = scheme__report_text(gc, port, "error: ");
   if (s == SCHEME_OK)
@@ -86,28 +109,28 @@ static scheme_status report_count(scheme_gc *gc, scheme_value port,
 }
 
 scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
-                                   scheme_value trace) {
+                                   scheme_value trace, const char *main) {
   if (!scheme_is_vector(trace))
     return SCHEME_OK;
-  size_t entries = (scheme_vector_length(trace) - 1) / 4;
+  size_t entries = (scheme_vector_length(trace) - 1) / 5;
   size_t omitted = (size_t)scheme_fixnum_value(scheme_vector_ref(trace, 0));
   if (entries == 1 && omitted == 0 &&
       scheme_is_eq(scheme_vector_ref(trace, 1), scheme_true()) &&
-      scheme_fixnum_value(scheme_vector_ref(trace, 4)) == 1)
+      scheme_fixnum_value(scheme_vector_ref(trace, 5)) == 1)
     return SCHEME_OK;
   SCHEME_GC_PROTECT(gc, trace);
   scheme_status s = SCHEME_OK;
   for (size_t k = 0; k < entries && s == SCHEME_OK; k++) {
-    size_t at = 1 + 4 * k;
+    size_t at = 1 + 5 * k;
     scheme_value name = scheme_vector_ref(trace, at);
     scheme_lexer_position p = {
-        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 1)),
-        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 2))};
+        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 2)),
+        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 3))};
     size_t repeats =
-        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 3));
+        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 4));
     s = scheme__report_text(gc, port, "\n  ");
     if (s == SCHEME_OK)
-      s = scheme__report_position(gc, port, p);
+      s = report_place(gc, port, scheme_vector_ref(trace, at + 1), p, main);
     if (s == SCHEME_OK && scheme_is_symbol(name)) {
       s = scheme__report_text(gc, port, "in ");
       if (s == SCHEME_OK)

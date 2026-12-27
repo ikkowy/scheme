@@ -435,7 +435,8 @@ static bool scan_object(scheme_gc *gc, scheme__object *obj) {
   }
   case SCHEME_TYPE_ERROR_OBJECT: {
     scheme__error_object *e = (scheme__error_object *)obj;
-    return visit(gc, &e->message) | visit(gc, &e->irritants);
+    return visit(gc, &e->message) | visit(gc, &e->irritants) |
+           visit(gc, &e->file);
   }
   case SCHEME_TYPE_ENVIRONMENT: {
     /* Its symbols and cells never move, so the maps stay as they are. */

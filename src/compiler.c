@@ -7,6 +7,7 @@
 #include "str.h"
 #include "symbol.h"
 #include "syntax.h"
+#include "unicode.h"
 #include "vector.h"
 
 #include <stdarg.h>
@@ -22,6 +23,13 @@
  * closures capture and for loops. The third generates the code. All use
  * explicit stacks of tasks instead of recursion.
  */
+
+/* Where a datum was read, with the name of its file if it has one. */
+typedef struct {
+  size_t line;
+  size_t column;
+  const char *file; /* of a source map, which outlives the compilation */
+} place;
 
 typedef struct arena_chunk {
   struct arena_chunk *next;
@@ -90,7 +98,7 @@ typedef struct node {
   node_kind kind;
   bool self;      /* a variable that holds the running closure */
   loop_role loop; /* for a call */
-  scheme_lexer_position position;
+  place position;
   scheme_value value; /* the constant, or the global's cell */
   binding *binding;
   lambda *lambda;
@@ -202,7 +210,7 @@ typedef enum {
 typedef struct {
   parse_kind kind;
   scheme_value form;
-  scheme_lexer_position position;
+  place position;
   lambda *scope;
   node **dest;
   /* For a lambda, the variable it defines; for a library, its record. */
@@ -224,6 +232,8 @@ typedef struct {
   scheme__line *lines;
   size_t line_count;
   size_t line_cap;
+  const char *file;  /* of the last position noted */
+  size_t file_index; /* the constant of its name */
   size_t depth;
   size_t max_depth;
   size_t loops; /* the loops whose body is being generated */
@@ -299,7 +309,7 @@ typedef struct {
   size_t change_cap;
 } compiler;
 
-static const scheme_lexer_position NO_POSITION = {0, 0};
+static const place NO_POSITION = {0, 0, NULL};
 
 static scheme_status status_of(bool ok) {
   return ok ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
@@ -351,27 +361,36 @@ static void *allocate(compiler *c, size_t size) {
 }
 
 static scheme_status syntax_error(compiler *c, const char *message,
-                                  scheme_value form,
-                                  scheme_lexer_position position) {
+                                  scheme_value form, place position) {
   if (c->error != NULL) {
     scheme_value datum;
     if (scheme__syntax_to_datum(c->gc, &c->keep, form, &datum) != SCHEME_OK)
       datum = form;
     c->error->message = message;
     c->error->form = datum;
-    c->error->position = position;
+    c->error->position =
+        (scheme_lexer_position){position.line, position.column};
   }
   return SCHEME_ERROR_SYNTAX;
 }
 
+/* Where v was read according to map, if it was. */
+static bool find_in(const scheme_source_map *map, scheme_value v, bool car,
+                    place *p) {
+  scheme_lexer_position q;
+  if (map == NULL || !(car ? scheme_source_map_find_car(map, v, &q)
+                           : scheme_source_map_find(map, v, &q)))
+    return false;
+  *p = (place){q.line, q.column, scheme_source_map_name(map)};
+  return true;
+}
+
 static bool find_position(const compiler *c, scheme_value v, bool car,
-                          scheme_lexer_position *p) {
-  if (c->map != NULL && (car ? scheme_source_map_find_car(c->map, v, p)
-                             : scheme_source_map_find(c->map, v, p)))
+                          place *p) {
+  if (find_in(c->map, v, car, p))
     return true;
   for (const source_file *f = c->files; f != NULL; f = f->next) {
-    if (car ? scheme_source_map_find_car(f->map, v, p)
-            : scheme_source_map_find(f->map, v, p))
+    if (find_in(f->map, v, car, p))
       return true;
   }
   return false;
@@ -381,9 +400,9 @@ static bool find_position(const compiler *c, scheme_value v, bool car,
  * Where the car of a pair was read, or else the list or vector in it, as
  * in expansions; otherwise the fallback.
  */
-static scheme_lexer_position car_position(const compiler *c, scheme_value pair,
-                                          scheme_lexer_position fallback) {
-  scheme_lexer_position p;
+static place car_position(const compiler *c, scheme_value pair,
+                          place fallback) {
+  place p;
   scheme_value item = scheme_car(pair);
   if (find_position(c, pair, true, &p) ||
       ((scheme_is_pair(item) || scheme_is_vector(item)) &&
@@ -516,8 +535,8 @@ static bool is_boxed(const binding *b) {
   return b->assigned || (b->captured && b->defined);
 }
 
-static node *new_node(compiler *c, node_kind kind,
-                      scheme_lexer_position position, size_t count) {
+static node *new_node(compiler *c, node_kind kind, place position,
+                      size_t count) {
   node *n = allocate(c, sizeof(*n));
   if (n == NULL)
     return NULL;
@@ -633,8 +652,8 @@ static void undo_changes(compiler *c) {
 }
 
 static scheme_status push_parse(compiler *c, parse_kind kind, scheme_value form,
-                                scheme_lexer_position position, lambda *scope,
-                                node **dest, scheme_value name) {
+                                place position, lambda *scope, node **dest,
+                                scheme_value name) {
   if (c->parse_count == c->parse_cap &&
       !grow(c->gc, (void **)&c->parse_tasks, &c->parse_cap,
             sizeof(*c->parse_tasks), 64))
@@ -706,7 +725,7 @@ static bool is_bound_in(compiler *c, const lambda *scope, scheme_value name,
 static scheme_status parse_lambda(compiler *c, lambda *scope,
                                   scheme_value formals, scheme_value body,
                                   scheme_value name, scheme_value form,
-                                  scheme_lexer_position position, node **dest) {
+                                  place position, node **dest) {
   lambda *l = new_lambda(c, scope, name);
   node *n = new_node(c, NODE_LAMBDA, position, 0);
   if (l == NULL || n == NULL)
@@ -744,8 +763,8 @@ static scheme_status parse_lambda(compiler *c, lambda *scope,
  * expression, or *formals and *body for the procedure form.
  */
 static scheme_status parse_definition(compiler *c, scheme_value form,
-                                      scheme_lexer_position position,
-                                      scheme_value *name, scheme_value *value,
+                                      place position, scheme_value *name,
+                                      scheme_value *value,
                                       scheme_value *formals, scheme_value *body,
                                       bool *procedure) {
   size_t length;
@@ -796,7 +815,7 @@ static scheme_status parse_global_definition(compiler *c, const parse_task *t) {
 /* Schedules the elements of a list, each into its own item of n. */
 static scheme_status parse_items(compiler *c, parse_kind kind,
                                  scheme_value list, lambda *scope, node *n,
-                                 size_t first, scheme_lexer_position fallback) {
+                                 size_t first, place fallback) {
   /* Pushed last to first, so that they are parsed in order. */
   size_t count = 0;
   for (scheme_value l = list; scheme_is_pair(l); l = scheme_cdr(l))
@@ -1549,8 +1568,8 @@ const size_t scheme__feature_count =
 
 /* Fails with a message made like printf(), for messages with names. */
 static scheme_status syntax_error_text(compiler *c, scheme_value form,
-                                       scheme_lexer_position position,
-                                       const char *format, ...) {
+                                       place position, const char *format,
+                                       ...) {
   scheme_status s = syntax_error(c, "", form, position);
   if (c->error != NULL) {
     va_list ap;
@@ -1642,8 +1661,7 @@ static bool slurp(scheme_gc *gc, FILE *f, uint8_t **out, size_t *len) {
  * asks for the file, for errors.
  */
 static scheme_status read_file(compiler *c, const char *path, bool fold_case,
-                               scheme_value form,
-                               scheme_lexer_position position,
+                               scheme_value form, place position,
                                scheme_value *out) {
   if (!(scheme__gc_capabilities(c->gc) & SCHEME__CAPABILITY_FILES))
     return syntax_error_text(c, form, position, "file access is not permitted");
@@ -1717,8 +1735,7 @@ static scheme_status read_file(compiler *c, const char *path, bool fold_case,
 /* The data of the files that strings name, in one list. */
 static scheme_status read_files(compiler *c, scheme_value form,
                                 scheme_value names, bool fold_case,
-                                scheme_lexer_position position,
-                                scheme_value *out) {
+                                place position, scheme_value *out) {
   const char *origin = origin_of(c, form);
   scheme_value *files;
   size_t n;
@@ -1774,8 +1791,7 @@ static scheme_status rewrite_include(compiler *c, const parse_task *t,
 
 /* Checks a library name and gives it as a datum. */
 static scheme_status library_name(compiler *c, scheme_value name,
-                                  scheme_lexer_position position,
-                                  scheme_value *out) {
+                                  place position, scheme_value *out) {
   size_t n;
   if (!scheme__list_length(name, &n) || n == 0)
     return syntax_error(c, "bad library name", name, position);
@@ -1925,8 +1941,7 @@ typedef struct {
 /* Evaluates a feature requirement of cond-expand. */
 static scheme_status evaluate_requirement(compiler *c, scheme_value form,
                                           scheme_value requirement,
-                                          scheme_lexer_position position,
-                                          bool *out) {
+                                          place position, bool *out) {
   requirement_frame *frames = NULL;
   size_t depth = 0, cap = 0;
   scheme_value next = requirement;
@@ -1997,8 +2012,7 @@ static scheme_status evaluate_requirement(compiler *c, scheme_value form,
 
 /* The forms of the first clause of a cond-expand whose requirement holds. */
 static scheme_status choose_clause(compiler *c, scheme_value form,
-                                   scheme_lexer_position position,
-                                   scheme_value *out) {
+                                   place position, scheme_value *out) {
   size_t n;
   if (!scheme__list_length(form, &n))
     return syntax_error(c, "bad cond-expand", form, position);
@@ -2054,8 +2068,7 @@ static int modifier_of(const compiler *c, scheme_value set) {
 }
 
 static scheme_status import_library_name(compiler *c, scheme_value set,
-                                         scheme_lexer_position position,
-                                         scheme_value *out) {
+                                         place position, scheme_value *out) {
   while (modifier_of(c, set) >= 0)
     set = second(set);
   return library_name(c, set, position, out);
@@ -2087,8 +2100,7 @@ static scheme_status prefixed(compiler *c, scheme_value prefix,
 
 /* Applies one modifier of an import set to its bindings. */
 static scheme_status modify(compiler *c, scheme_value modifier, int kind,
-                            import_binding *b, size_t *count,
-                            scheme_lexer_position position) {
+                            import_binding *b, size_t *count, place position) {
   scheme_value args = scheme_cdr(scheme_cdr(modifier));
   size_t n = *count;
   if (kind == SYM_PREFIX) {
@@ -2150,7 +2162,7 @@ static scheme_status modify(compiler *c, scheme_value modifier, int kind,
 /* Binds in the scope's environment what an import set imports. */
 static scheme_status apply_import(compiler *c, const parse_task *t,
                                   scheme_value set, scheme_value record,
-                                  scheme_lexer_position position) {
+                                  place position) {
   scheme_value *modifiers = NULL;
   size_t mods = 0, mods_cap = 0;
   scheme_status s = SCHEME_OK;
@@ -2195,7 +2207,7 @@ static scheme_status apply_import(compiler *c, const parse_task *t,
   return s;
 }
 
-static node *unspecified_node(compiler *c, scheme_lexer_position position) {
+static node *unspecified_node(compiler *c, place position) {
   node *n = new_node(c, NODE_CONST, position, 0);
   if (n != NULL)
     n->value = scheme_unspecified();
@@ -2205,7 +2217,7 @@ static node *unspecified_node(compiler *c, scheme_lexer_position position) {
 /* Parses forms as top-level forms of scope into *dest. */
 static scheme_status parse_toplevel_forms(compiler *c, scheme_value forms,
                                           lambda *scope, node **dest,
-                                          scheme_lexer_position position) {
+                                          place position) {
   size_t n = 0;
   for (scheme_value l = forms; scheme_is_pair(l); l = scheme_cdr(l))
     n++;
@@ -2227,7 +2239,7 @@ static scheme_status parse_import(compiler *c, const parse_task *t) {
   for (scheme_value sets = t->form; scheme_is_pair(sets);
        sets = scheme_cdr(sets)) {
     scheme_value set = scheme_car(sets), name;
-    scheme_lexer_position position = car_position(c, sets, t->position);
+    place position = car_position(c, sets, t->position);
     scheme_status s = import_library_name(c, set, position, &name);
     if (s != SCHEME_OK)
       return s;
@@ -2296,8 +2308,7 @@ static scheme_status parse_define_library(compiler *c, const parse_task *t) {
 }
 
 static scheme_status add_exports(compiler *c, scheme_value record,
-                                 scheme_value decl,
-                                 scheme_lexer_position position) {
+                                 scheme_value decl, place position) {
   scheme_value exports = scheme_vector_ref(record, LIB_EXPORTS);
   for (scheme_value l = scheme_cdr(decl); scheme_is_pair(l);
        l = scheme_cdr(l)) {
@@ -2354,7 +2365,7 @@ static scheme_status parse_library(compiler *c, const parse_task *t) {
     return finish_library(c, t);
   }
   scheme_value decl = scheme_car(decls), rest = scheme_cdr(decls);
-  scheme_lexer_position position = car_position(c, decls, t->position);
+  place position = car_position(c, decls, t->position);
   size_t n;
   if (!scheme__list_length(decl, &n) || n == 0 ||
       !scheme__is_identifier(scheme_car(decl)))
@@ -2460,7 +2471,7 @@ static bool is_same_binding(void *context, scheme_value id, scheme_value macro,
 }
 
 static scheme_status expand(compiler *c, lambda *scope, scheme_value macro,
-                            scheme_value form, scheme_lexer_position position,
+                            scheme_value form, place position,
                             scheme_value *out) {
   /* Each expansion is a step, so that endless expansion ends. */
   scheme_status s = scheme__budget_step(scheme__gc_budget(c->gc));
@@ -2481,8 +2492,7 @@ static scheme_status expand(compiler *c, lambda *scope, scheme_value macro,
  */
 static scheme_status make_macro(compiler *c, lambda *use, lambda *scope,
                                 scheme_value name, scheme_value spec,
-                                scheme_lexer_position position,
-                                scheme_value *out) {
+                                place position, scheme_value *out) {
   scheme_value macro = scheme_false();
   if (head_of(c, use, spec, &macro) != KEY_SYNTAX_RULES)
     return syntax_error(c, "bad macro transformer", spec, position);
@@ -2529,8 +2539,7 @@ static scheme_status parse_global_syntax(compiler *c, const parse_task *t) {
 
 /* Defines a macro of a body, visible in all of the body. */
 static scheme_status define_local_syntax(compiler *c, lambda *l,
-                                         scheme_value form,
-                                         scheme_lexer_position position) {
+                                         scheme_value form, place position) {
   if (!is_syntax_definition(form))
     return syntax_error(c, "bad syntax definition", form, position);
   scheme_value macro;
@@ -2782,14 +2791,13 @@ static scheme_status parse_toplevel(compiler *c, const parse_task *task) {
 
 typedef struct {
   scheme_value form;
-  scheme_lexer_position position;
+  place position;
   binding *binding; /* the variable a definition defines */
 } body_form;
 
 /* Binds the name of a definition or macro definition in a body. */
 static scheme_status define_in_body(compiler *c, lambda *l, int keyword,
-                                    scheme_value form,
-                                    scheme_lexer_position position,
+                                    scheme_value form, place position,
                                     binding *first_local, binding **out) {
   scheme_value name, value, formals, body;
   bool procedure;
@@ -2848,7 +2856,7 @@ static scheme_status flatten_body(compiler *c, const parse_task *t,
       continue;
     }
     scheme_value form = scheme_car(list), macro = scheme_false();
-    scheme_lexer_position position = car_position(c, list, t->position);
+    place position = car_position(c, list, t->position);
     list = scheme_cdr(list);
     int keyword = -1;
     while (s == SCHEME_OK) {
@@ -2962,8 +2970,8 @@ static scheme_status parse_body(compiler *c, const parse_task *t) {
   return s;
 }
 
-static scheme_status parse(compiler *c, scheme_value form,
-                           scheme_lexer_position position, lambda *top) {
+static scheme_status parse(compiler *c, scheme_value form, place position,
+                           lambda *top) {
   scheme_status s = push_parse(c, PARSE_TOPLEVEL, form, position, top,
                                &top->body, scheme_false());
   while (s == SCHEME_OK && c->parse_count > 0 &&
@@ -3301,16 +3309,32 @@ static void patch(builder *b, size_t at, size_t target) {
       scheme__instruction(scheme__opcode_of(b->code[at]), (uint32_t)target);
 }
 
+static scheme_status add_constant(builder *b, scheme_value v, size_t *index);
+
 /* Notes where the next instruction comes from, if it is known. */
-static scheme_status mark_position(builder *b, scheme_lexer_position p) {
+static scheme_status mark_position(builder *b, place p) {
   if (p.line == 0)
     return SCHEME_OK;
+  /* The name of the file, as a symbol, which the table shares. */
+  size_t len = p.file != NULL ? strlen(p.file) : 0;
+  if (p.file != b->file && p.file != NULL &&
+      unicode_is_valid_utf8((const uint8_t *)p.file, len)) {
+    scheme_value name;
+    if (!scheme_intern_utf8(b->gc, (const uint8_t *)p.file, len, &name))
+      return SCHEME_ERROR_OUT_OF_MEMORY;
+    scheme_status s = add_constant(b, name, &b->file_index);
+    if (s != SCHEME_OK)
+      return s;
+    b->file = p.file;
+  }
   if (b->line_count == b->line_cap &&
       !grow(b->gc, (void **)&b->lines, &b->line_cap, sizeof(*b->lines), 16))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   b->lines[b->line_count++] = (scheme__line){
       (uint32_t)b->length, p.line < UINT32_MAX ? (uint32_t)p.line : UINT32_MAX,
-      p.column < UINT32_MAX ? (uint32_t)p.column : UINT32_MAX};
+      p.column < UINT32_MAX ? (uint32_t)p.column : UINT32_MAX,
+      p.file != NULL && p.file == b->file ? (uint32_t)b->file_index
+                                          : SCHEME__NO_FILE};
   return SCHEME_OK;
 }
 
@@ -3377,8 +3401,7 @@ static scheme_status emit_location(builder *b, const binding *v) {
   return SCHEME_ERROR_RESTRICTION;
 }
 
-static scheme_status emit_load(builder *b, const binding *v,
-                               scheme_lexer_position position) {
+static scheme_status emit_load(builder *b, const binding *v, place position) {
   size_t name;
   scheme_status s;
   if (is_boxed(v)) {
@@ -3855,9 +3878,8 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }
   if (s == SCHEME_OK) {
-    scheme_lexer_position position = NO_POSITION;
-    if (map != NULL)
-      scheme_source_map_find(map, form, &position);
+    place position = NO_POSITION;
+    find_in(map, form, false, &position);
     s = parse(&c, form, position, top);
   }
   if (s == SCHEME_OK)

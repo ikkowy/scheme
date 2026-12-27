@@ -118,8 +118,12 @@ void scheme__vm_uncaught(scheme_vm *vm, scheme_value *obj);
 /** Ends the evaluation because the program exits with obj. */
 void scheme__vm_exit(scheme_vm *vm, scheme_value obj);
 
-/** Where the running primitive was called from; line 0 if unknown. */
-scheme_lexer_position scheme__vm_position(const scheme_vm *vm);
+/**
+ * Where the running primitive was called from, line 0 if unknown, and the
+ * name of the file, a symbol, or #f.
+ */
+scheme_lexer_position scheme__vm_position(const scheme_vm *vm,
+                                          scheme_value *file);
 
 /* Helpers for checking arguments. */
 

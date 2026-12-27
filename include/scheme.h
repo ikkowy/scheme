@@ -145,8 +145,9 @@ void scheme_instance_free(scheme_instance *instance);
  *        telling why the evaluation ended. After an error, the step or
  *        time limit or an interrupt, indented lines may follow with the
  *        calls that were running, innermost first, but not those in tail
- *        position. If the memory left does not suffice for it, the result
- *        is SCHEME_RESULT_OUT_OF_MEMORY.
+ *        position. Positions in code from files, which load and include
+ *        read, begin with the name of the file. If the memory left does
+ *        not suffice for it, the result is SCHEME_RESULT_OUT_OF_MEMORY.
  */
 scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
                                    size_t len, char **text_out);

@@ -1,6 +1,7 @@
 #include "check.h"
 #include "scheme.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <threads.h>
 
@@ -605,6 +606,29 @@ static void test_traces(void) {
   scheme_instance_free(a);
 }
 
+/* Traces through files in dir, which name the files other than the text. */
+static void test_trace_files(const char *dir) {
+  scheme_config config = {0};
+  config.capabilities = SCHEME_ALLOW_FILES;
+  scheme_instance *a = scheme_instance_new(&config);
+  char program[1024], expected[2048];
+  snprintf(program, sizeof(program),
+           "(include \"%s/trace/util.scm\")\n"
+           "(load \"%s/trace/inc.scm\")\n"
+           "(define (run x) (list (inc x)))\n"
+           "(list (run 5))",
+           dir, dir);
+  snprintf(expected, sizeof(expected),
+           "%s/trace/util.scm:2:8: error: car: wrong type of argument 5\n"
+           "  %s/trace/util.scm:2:8: in helper\n"
+           "  %s/trace/inc.scm:2:9: in inc\n"
+           "  3:23: in run\n"
+           "  4:7: at top level",
+           dir, dir, dir);
+  CHECK_EVAL(a, program, SCHEME_RESULT_ERROR, expected);
+  scheme_instance_free(a);
+}
+
 static void test_host_procedures(void) {
   scheme_instance *a = scheme_instance_new(NULL);
   int64_t base = 100;
@@ -672,7 +696,7 @@ static void test_threads(void) {
   }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   test_basics();
   test_output();
   test_capabilities();
@@ -685,6 +709,9 @@ int main(void) {
   test_regressions();
   test_failed_compilation();
   test_traces();
+  /* The directory of the programs, from the build. */
+  if (argc > 1)
+    test_trace_files(argv[1]);
   test_small_heap();
   test_host_procedures();
   test_threads();

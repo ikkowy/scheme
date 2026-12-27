@@ -124,22 +124,27 @@ SCHEME__PRIMITIVE(p_uncaught) {
 /* Raises a new error object with irritants from args[first] on. */
 static scheme_status raise_error(scheme_vm *vm, scheme_value message,
                                  scheme_value *args, size_t first, size_t argc,
-                                 scheme_lexer_position where) {
+                                 scheme_lexer_position where,
+                                 scheme_value file) {
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value irritants, obj;
   SCHEME_GC_PROTECT(gc, message);
+  SCHEME_GC_PROTECT(gc, file);
   bool ok = scheme__list_from(gc, args + first, argc - first, &irritants) &&
             scheme_make_error_object(gc, SCHEME_ERROR_KIND_GENERAL, message,
-                                     irritants, where, &obj);
+                                     irritants, where, file, &obj);
+  SCHEME_GC_UNPROTECT(gc, file);
   SCHEME_GC_UNPROTECT(gc, message);
   return ok ? scheme__vm_raise(vm, obj) : SCHEME_ERROR_OUT_OF_MEMORY;
 }
 
 SCHEME__PRIMITIVE(p_error) {
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
-  return s != SCHEME_OK
-             ? s
-             : raise_error(vm, args[0], args, 1, argc, scheme__vm_position(vm));
+  if (s != SCHEME_OK)
+    return s;
+  scheme_value file;
+  scheme_lexer_position where = scheme__vm_position(vm, &file);
+  return raise_error(vm, args[0], args, 1, argc, where, file);
 }
 
 SCHEME__PRIMITIVE(p_error_object_p) {
@@ -194,7 +199,9 @@ SCHEME__PRIMITIVE(p_eval) {
     if (!scheme_make_string_utf8(gc, (const uint8_t *)text, strlen(text),
                                  &message))
       return SCHEME_ERROR_OUT_OF_MEMORY;
-    return raise_error(vm, message, args, 0, 1, scheme__vm_position(vm));
+    scheme_value file;
+    scheme_lexer_position where = scheme__vm_position(vm, &file);
+    return raise_error(vm, message, args, 0, 1, where, file);
   }
   return s != SCHEME_OK
              ? s
@@ -248,7 +255,8 @@ SCHEME__PRIMITIVE(p_compile_next) {
       scheme_value message;
       s = scheme_make_string_utf8(gc, (const uint8_t *)error.message,
                                   strlen(error.message), &message)
-              ? raise_error(vm, message, args, 0, 1, error.position)
+              ? raise_error(vm, message, args, 0, 1, error.position,
+                            scheme_false())
               : SCHEME_ERROR_OUT_OF_MEMORY;
     }
   }

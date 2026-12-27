@@ -68,8 +68,8 @@ scheme_value scheme_vm_raised(const scheme_vm *vm);
  * #f if there are none or memory was short. Calls in tail position leave
  * none. A vector: the number of calls left out after the entries, then for
  * each entry the procedure's name, a symbol or #f, or #t for a top-level
- * form, the line and column of the call or of where it failed, and how
- * often it repeats.
+ * form, the name of the file, a symbol or #f, the line and column of the
+ * call or of where it failed, and how often it repeats.
  */
 scheme_value scheme_vm_trace(const scheme_vm *vm);
 

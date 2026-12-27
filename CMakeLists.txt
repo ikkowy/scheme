@@ -180,4 +180,5 @@ endif()
 find_package(Threads REQUIRED)
 add_executable(test_instance tests/test_instance.c)
 target_link_libraries(test_instance PRIVATE scheme_core Threads::Threads)
-add_test(NAME instance COMMAND test_instance)
+add_test(NAME instance
+    COMMAND test_instance ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs)
