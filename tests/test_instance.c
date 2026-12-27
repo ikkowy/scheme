@@ -194,6 +194,21 @@ static void test_memory_limit(void) {
   CHECK_EVAL(a, "(guard (e (#t 'caught)) (make-vector 100000000 0))",
              SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
   scheme_instance_free(a);
+
+  /* Writing collects what died before, which deep data needs room for. */
+  output out = {0};
+  config.memory_limit = 1680 << 10;
+  config.write = write_output;
+  config.data = &out;
+  a = scheme_instance_new(&config);
+  CHECK_EVAL(a,
+             "(define (deep n) (let loop ((k 0) (acc '()))"
+             "  (if (= k n) acc (loop (+ k 1) (list acc)))))"
+             "(define d (deep 15000))"
+             "(vector-length (make-vector 40000 0))"
+             "(write d) 'ok",
+             SCHEME_RESULT_OK, "ok\n");
+  scheme_instance_free(a);
 }
 
 static void test_step_limit(void) {

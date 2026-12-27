@@ -5,6 +5,8 @@
 #include "bytevector.h"
 #include "str.h"
 
+#include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -230,18 +232,30 @@ static scheme_status utf8_of(scheme_vm *vm, const scheme_value *arg,
   return SCHEME_OK;
 }
 
+typedef bool case_fn(const uint8_t *, size_t, uint8_t *, size_t *);
+
 /*
- * Moves len bytes from malloc() into a buffer from scheme__gc_temp_malloc(),
- * which may collect. Accepts NULL.
+ * Replaces the UTF-8 in *text, from scheme__gc_temp_malloc(), with its
+ * mapping by fn, in a buffer from there too, which may collect. Leaves
+ * *text to the caller if memory runs out.
  */
-static uint8_t *counted_copy(scheme_vm *vm, uint8_t *text, size_t len) {
-  uint8_t *copy = text != NULL ? scheme__gc_temp_malloc(scheme__vm_gc(vm),
-                                                        len > 0 ? len : 1)
-                               : NULL;
-  if (copy != NULL && len > 0)
-    memcpy(copy, text, len);
-  free(text);
-  return copy;
+static scheme_status map_case(scheme_vm *vm, case_fn *fn, uint8_t **text,
+                              size_t *len) {
+  scheme_gc *gc = scheme__vm_gc(vm);
+  uint8_t *mapped =
+      *len < SIZE_MAX / UNICODE_CASE_GROWTH
+          ? scheme__gc_temp_malloc(gc, *len * UNICODE_CASE_GROWTH + 1)
+          : NULL;
+  if (mapped == NULL)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  bool valid = fn(*text, *len, mapped, len);
+  assert(valid);
+  (void)valid;
+  scheme__gc_temp_free(*text);
+  /* Gives back the room the mapping did not take, if it can. */
+  uint8_t *fit = scheme__gc_temp_try_realloc(gc, mapped, *len > 0 ? *len : 1);
+  *text = fit != NULL ? fit : mapped;
+  return SCHEME_OK;
 }
 
 /* UTF-8 orders strings by code point, as memcmp() compares it. */
@@ -263,14 +277,10 @@ static scheme_status compare_strings(scheme_vm *vm, scheme_value *args,
     if (s != SCHEME_OK)
       break;
     scheme__vm_work(vm, len);
-    if (fold) {
-      uint8_t *folded = unicode_foldcase_utf8(text, len, &len);
+    if (fold &&
+        (s = map_case(vm, unicode_foldcase_utf8, &text, &len)) != SCHEME_OK) {
       scheme__gc_temp_free(text);
-      text = counted_copy(vm, folded, len);
-      if (text == NULL) {
-        s = SCHEME_ERROR_OUT_OF_MEMORY;
-        break;
-      }
+      break;
     }
     if (prev != NULL) {
       size_t n = prev_len < len ? prev_len : len;
@@ -299,8 +309,6 @@ COMPARE(p_string_ci_gt, compare_strings, GREATER, true)
 COMPARE(p_string_ci_le, compare_strings, LESS | EQUAL, true)
 COMPARE(p_string_ci_ge, compare_strings, GREATER | EQUAL, true)
 
-typedef uint8_t *case_fn(const uint8_t *, size_t, size_t *);
-
 static scheme_status string_case(scheme_vm *vm, scheme_value *args, case_fn *fn,
                                  scheme_value *result) {
   scheme_status s = scheme__expect(vm, scheme_is_string(args[0]), 0);
@@ -310,16 +318,11 @@ static scheme_status string_case(scheme_vm *vm, scheme_value *args, case_fn *fn,
     s = utf8_of(vm, &args[0], 0, scheme_string_length(args[0]), &text, &len);
   if (s != SCHEME_OK)
     return s;
-  size_t mapped_len = 0;
-  uint8_t *mapped = fn(text, len, &mapped_len);
+  s = map_case(vm, fn, &text, &len);
+  if (s == SCHEME_OK)
+    s = scheme__out_of_memory_unless(
+        scheme_make_string_utf8(scheme__vm_gc(vm), text, len, result));
   scheme__gc_temp_free(text);
-  len = mapped_len;
-  mapped = counted_copy(vm, mapped, len);
-  if (mapped == NULL)
-    return SCHEME_ERROR_OUT_OF_MEMORY;
-  s = scheme__out_of_memory_unless(
-      scheme_make_string_utf8(scheme__vm_gc(vm), mapped, len, result));
-  scheme__gc_temp_free(mapped);
   return s;
 }
 

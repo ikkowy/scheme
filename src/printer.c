@@ -20,6 +20,8 @@ typedef struct {
   uint8_t buf[512];
   size_t len;
   scheme_status status;
+  /* Walks the way of writing without writing. */
+  bool measuring;
 } output;
 
 static void flush_output(output *o) {
@@ -30,6 +32,8 @@ static void flush_output(output *o) {
 
 /* Each piece is complete UTF-8, so the buffer never splits a character. */
 static void emit(output *o, const char *s, size_t n) {
+  if (o->measuring)
+    return;
   if (o->status != SCHEME_OK)
     return;
   if (n > sizeof(o->buf) - o->len)
@@ -434,14 +438,15 @@ static bool write_label(output *o, idmap *labels, scheme_value v,
   return false;
 }
 
+/* Writes datum with the stack in t, which it grows as it needs to. */
 static void write_datum(output *o, scheme_value datum, idmap *labels,
-                        bool display) {
-  tasks t = {o->gc, NULL, 0, 0};
+                        bool display, tasks *t) {
   size_t count = 0;
-  if (!push_task(&t, TASK_VALUE, datum, 0))
+  t->depth = 0;
+  if (!push_task(t, TASK_VALUE, datum, 0))
     o->status = SCHEME_ERROR_OUT_OF_MEMORY;
-  while (o->status == SCHEME_OK && t.depth > 0) {
-    task k = t.items[--t.depth];
+  while (o->status == SCHEME_OK && t->depth > 0) {
+    task k = t->items[--t->depth];
     bool ok = true;
     switch (k.kind) {
     case TASK_VALUE:
@@ -449,16 +454,16 @@ static void write_datum(output *o, scheme_value datum, idmap *labels,
         break;
       if (scheme_is_pair(k.value)) {
         emit_string(o, "(");
-        ok = push_task(&t, TASK_REST, scheme_cdr(k.value), 0) &&
-             push_task(&t, TASK_VALUE, scheme_car(k.value), 0);
+        ok = push_task(t, TASK_REST, scheme_cdr(k.value), 0) &&
+             push_task(t, TASK_VALUE, scheme_car(k.value), 0);
       } else if (scheme_is_vector(k.value)) {
         if (scheme_vector_length(k.value) == 0) {
           emit_string(o, "#()");
         } else {
           emit_string(o, "#(");
-          ok = push_task(&t, TASK_VECTOR, k.value, 0);
+          ok = push_task(t, TASK_VECTOR, k.value, 0);
         }
-      } else {
+      } else if (!o->measuring) {
         write_atom(o, k.value, display);
       }
       break;
@@ -467,21 +472,21 @@ static void write_datum(output *o, scheme_value datum, idmap *labels,
         emit_string(o, ")");
       } else if (scheme_is_pair(k.value) && !has_label(labels, k.value)) {
         emit_string(o, " ");
-        ok = push_task(&t, TASK_REST, scheme_cdr(k.value), 0) &&
-             push_task(&t, TASK_VALUE, scheme_car(k.value), 0);
+        ok = push_task(t, TASK_REST, scheme_cdr(k.value), 0) &&
+             push_task(t, TASK_VALUE, scheme_car(k.value), 0);
       } else {
         emit_string(o, " . ");
-        ok = push_task(&t, TASK_CLOSE, k.value, 0) &&
-             push_task(&t, TASK_VALUE, k.value, 0);
+        ok = push_task(t, TASK_CLOSE, k.value, 0) &&
+             push_task(t, TASK_VALUE, k.value, 0);
       }
       break;
     case TASK_VECTOR:
       if (k.index > 0)
         emit_string(o, " ");
       ok = (k.index + 1 < scheme_vector_length(k.value)
-                ? push_task(&t, TASK_VECTOR, k.value, k.index + 1)
-                : push_task(&t, TASK_CLOSE, k.value, 0)) &&
-           push_task(&t, TASK_VALUE, scheme_vector_ref(k.value, k.index), 0);
+                ? push_task(t, TASK_VECTOR, k.value, k.index + 1)
+                : push_task(t, TASK_CLOSE, k.value, 0)) &&
+           push_task(t, TASK_VALUE, scheme_vector_ref(k.value, k.index), 0);
       break;
     case TASK_CLOSE:
       emit_string(o, ")");
@@ -490,7 +495,33 @@ static void write_datum(output *o, scheme_value datum, idmap *labels,
     if (!ok)
       o->status = SCHEME_ERROR_OUT_OF_MEMORY;
   }
-  scheme__gc_temp_free(t.items);
+}
+
+/*
+ * Finds the labels and grows the stack as far as writing will take it, so
+ * that writing allocates no more than its atoms need.
+ */
+static scheme_status prepare(output *o, scheme_value datum,
+                             scheme_write_style style, idmap **labels,
+                             tasks *t) {
+  *labels = idmap_new_counted(scheme__gc_counter(o->gc));
+  if (*labels == NULL)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme_status s =
+      find_labels(o->gc, datum, style == SCHEME_WRITE_SHARED, *labels);
+  if (s != SCHEME_OK || !is_compound(datum))
+    return s;
+  o->measuring = true;
+  write_datum(o, datum, *labels, style == SCHEME_DISPLAY, t);
+  o->measuring = false;
+  s = o->status;
+  o->status = SCHEME_OK;
+  /* Back to labels not written yet, which changes no entry. */
+  size_t index = 0;
+  uintptr_t key, value;
+  while (idmap_next(*labels, &index, &key, &value))
+    idmap_put(*labels, key, 0);
+  return s;
 }
 
 scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
@@ -505,13 +536,27 @@ scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
   /* The datum is walked with pointers into it. */
   scheme__gc_inhibit(gc);
   output o = {.gc = gc, .port = port, .len = 0, .status = SCHEME_OK};
-  idmap *labels = idmap_new_counted(scheme__gc_counter(gc));
-  o.status = labels == NULL
-                 ? SCHEME_ERROR_OUT_OF_MEMORY
-                 : find_labels(gc, datum, style == SCHEME_WRITE_SHARED, labels);
+  tasks t = {gc, NULL, 0, 0};
+  idmap *labels = NULL;
+  /*
+   * Nothing is written before all is prepared, so a collection may still
+   * make room for a second try, which moves the datum.
+   */
+  o.status = prepare(&o, args[0], style, &labels, &t);
+  if (o.status == SCHEME_ERROR_OUT_OF_MEMORY) {
+    idmap_free(labels);
+    scheme__gc_temp_free(t.items);
+    t = (tasks){gc, NULL, 0, 0};
+    o.status = SCHEME_OK;
+    scheme__gc_allow(gc);
+    scheme_gc_collect(gc);
+    scheme__gc_inhibit(gc);
+    o.status = prepare(&o, args[0], style, &labels, &t);
+  }
   if (o.status == SCHEME_OK)
-    write_datum(&o, datum, labels, style == SCHEME_DISPLAY);
+    write_datum(&o, args[0], labels, style == SCHEME_DISPLAY, &t);
   flush_output(&o);
+  scheme__gc_temp_free(t.items);
   idmap_free(labels);
   scheme__gc_allow(gc);
   SCHEME_GC_UNPROTECT(gc, args);

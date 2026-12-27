@@ -2,7 +2,7 @@
 
 #include "unicode.h"
 
-#include <stdlib.h>
+#include <assert.h>
 
 #include <unicase.h>
 #include <unictype.h>
@@ -109,11 +109,28 @@ unicode_category unicode_get_category(unicode_codepoint cp) {
   }
 }
 
-uint8_t *unicode_foldcase_utf8(const uint8_t *s, size_t len, size_t *out_len) {
+typedef uint8_t *case_map(const uint8_t *, size_t, const char *, uninorm_t,
+                          uint8_t *, size_t *);
+
+/*
+ * Maps into out, which is large enough for the mapping to allocate nothing.
+ * A NULL language takes no locale-specific rules such as Turkish dotless i.
+ */
+static bool map_case(case_map *map, const uint8_t *s, size_t len, uint8_t *out,
+                     size_t *out_len) {
   if (!unicode_is_valid_utf8(s, len))
-    return NULL;
-  /* NULL language: no locale-specific rules such as Turkish dotless i. */
-  return u8_casefold(s, len, NULL, NULL, NULL, out_len);
+    return false;
+  size_t n = len * UNICODE_CASE_GROWTH;
+  uint8_t *mapped = map(s, len, NULL, NULL, out, &n);
+  assert(mapped == out);
+  (void)mapped;
+  *out_len = n;
+  return true;
+}
+
+bool unicode_foldcase_utf8(const uint8_t *s, size_t len, uint8_t *out,
+                           size_t *out_len) {
+  return map_case(u8_casefold, s, len, out, out_len);
 }
 
 bool unicode_is_alphabetic(unicode_codepoint cp) {
@@ -151,10 +168,9 @@ unicode_codepoint unicode_foldcase(unicode_codepoint cp) {
   int n = unicode_encode_utf8(cp, buf);
   if (n < 0)
     return cp;
-  size_t len;
-  uint8_t *folded = u8_casefold(buf, (size_t)n, NULL, NULL, NULL, &len);
-  if (folded == NULL)
-    return unicode_downcase(cp);
+  uint8_t folded[sizeof(buf) * UNICODE_CASE_GROWTH];
+  size_t len = 0;
+  unicode_foldcase_utf8(buf, (size_t)n, folded, &len);
 
   /* Where the full folding takes several characters, the simple one
    * agrees with the lowercase mapping. */
@@ -162,18 +178,15 @@ unicode_codepoint unicode_foldcase(unicode_codepoint cp) {
   int m = unicode_decode_utf8(folded, len, &result);
   if (m < 0 || (size_t)m != len)
     result = unicode_downcase(cp);
-  free(folded);
   return result;
 }
 
-uint8_t *unicode_upcase_utf8(const uint8_t *s, size_t len, size_t *out_len) {
-  if (!unicode_is_valid_utf8(s, len))
-    return NULL;
-  return u8_toupper(s, len, NULL, NULL, NULL, out_len);
+bool unicode_upcase_utf8(const uint8_t *s, size_t len, uint8_t *out,
+                         size_t *out_len) {
+  return map_case(u8_toupper, s, len, out, out_len);
 }
 
-uint8_t *unicode_downcase_utf8(const uint8_t *s, size_t len, size_t *out_len) {
-  if (!unicode_is_valid_utf8(s, len))
-    return NULL;
-  return u8_tolower(s, len, NULL, NULL, NULL, out_len);
+bool unicode_downcase_utf8(const uint8_t *s, size_t len, uint8_t *out,
+                           size_t *out_len) {
+  return map_case(u8_tolower, s, len, out, out_len);
 }

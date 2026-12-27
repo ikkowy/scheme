@@ -116,29 +116,35 @@ unicode_codepoint unicode_downcase(unicode_codepoint cp);
 /** The simple case folding. */
 unicode_codepoint unicode_foldcase(unicode_codepoint cp);
 
+/*
+ * The full case mappings make UTF-8 at most this many times longer, as
+ * U+0390 does.
+ */
+#define UNICODE_CASE_GROWTH 3
+
 /**
  * Applies the full uppercase mapping to a UTF-8 string, without
- * language-specific rules.
- *
- * @return A buffer to be released with free(), or NULL on invalid UTF-8 or
- *         allocation failure. The result is not NUL-terminated.
- */
-uint8_t *unicode_upcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
-
-/** Like unicode_upcase_utf8(), with the full lowercase mapping. */
-uint8_t *unicode_downcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
-
-/**
- * Applies full Unicode case folding to a UTF-8 string.
- *
- * No normalization is performed.
+ * language-specific rules, and allocates nothing.
  *
  * @param s        UTF-8 input.
  * @param len      Length of @p s in bytes.
+ * @param out      Receives the result, not NUL-terminated; room for
+ *                 UNICODE_CASE_GROWTH * @p len bytes, and at least one.
  * @param out_len  Receives the length of the result in bytes.
- * @return A buffer to be released with free(), or NULL on invalid UTF-8 or
- *         allocation failure. The result is not NUL-terminated.
+ * @return false on invalid UTF-8.
  */
-uint8_t *unicode_foldcase_utf8(const uint8_t *s, size_t len, size_t *out_len);
+bool unicode_upcase_utf8(const uint8_t *s, size_t len, uint8_t *out,
+                         size_t *out_len);
+
+/** Like unicode_upcase_utf8(), with the full lowercase mapping. */
+bool unicode_downcase_utf8(const uint8_t *s, size_t len, uint8_t *out,
+                           size_t *out_len);
+
+/**
+ * Like unicode_upcase_utf8(), with full case folding. No normalization is
+ * performed. Folding needs no context, so it may go a piece at a time.
+ */
+bool unicode_foldcase_utf8(const uint8_t *s, size_t len, uint8_t *out,
+                           size_t *out_len);
 
 #endif

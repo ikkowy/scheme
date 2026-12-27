@@ -146,29 +146,42 @@ static void test_category(void) {
   CHECK_EQ_INT(unicode_get_category(0x110000), UNICODE_CN);
 }
 
-static void check_fold(const char *in, const char *expected) {
+typedef bool case_fn(const uint8_t *, size_t, uint8_t *, size_t *);
+
+/* Maps in into a buffer of exactly the room the mapping may take. */
+static void check_case(case_fn *fn, const char *in, const char *expected) {
+  size_t len = strlen(in);
+  uint8_t *out = malloc(len * UNICODE_CASE_GROWTH + 1);
   size_t out_len = 0;
-  uint8_t *out =
-      unicode_foldcase_utf8((const uint8_t *)in, strlen(in), &out_len);
-  CHECK(out != NULL);
-  if (out == NULL)
-    return;
-  CHECK_EQ_BYTES(out, out_len, expected);
+  CHECK(out != NULL && fn((const uint8_t *)in, len, out, &out_len));
+  if (out != NULL)
+    CHECK_EQ_BYTES(out, out_len, expected);
   free(out);
 }
 
-static void test_foldcase_utf8(void) {
-  check_fold("", "");
-  check_fold("hello", "hello");
-  check_fold("HELLO World", "hello world");
-  check_fold("NAÏVE CAFÉ", "naïve café");
-  check_fold("Straße", "strasse");  /* ß expands to two characters */
-  check_fold("ΣΊΣΥΦΟΣ", "σίσυφοσ"); /* final sigma folds to σ too */
-  check_fold("İ", "i\xCC\x87");
+static void test_case_utf8(void) {
+  check_case(unicode_foldcase_utf8, "", "");
+  check_case(unicode_foldcase_utf8, "hello", "hello");
+  check_case(unicode_foldcase_utf8, "HELLO World", "hello world");
+  check_case(unicode_foldcase_utf8, "NAÏVE CAFÉ", "naïve café");
+  /* ß expands to two characters. */
+  check_case(unicode_foldcase_utf8, "Straße", "strasse");
+  /* Final sigma folds to σ too. */
+  check_case(unicode_foldcase_utf8, "ΣΊΣΥΦΟΣ", "σίσυφοσ");
+  check_case(unicode_foldcase_utf8, "İ", "i\xCC\x87");
+  /* Three times as long, the most there is. */
+  check_case(unicode_foldcase_utf8, "\xCE\x90", "\xCE\xB9\xCC\x88\xCC\x81");
+  check_case(unicode_upcase_utf8, "\xCE\x90\xCE\x90",
+             "\xCE\x99\xCC\x88\xCC\x81\xCE\x99\xCC\x88\xCC\x81");
+  check_case(unicode_upcase_utf8, "straße", "STRASSE");
+  check_case(unicode_downcase_utf8, "İ", "i\xCC\x87");
+  check_case(unicode_downcase_utf8, "ΟΔΟΣ", "οδος");
+  /* Shorter by three times. */
+  check_case(unicode_foldcase_utf8, "\xE2\x84\xAA", "k");
 
+  uint8_t out[9];
   size_t out_len = 0;
-  CHECK(unicode_foldcase_utf8((const uint8_t *)"A\xC0\xAF", 3, &out_len) ==
-        NULL);
+  CHECK(!unicode_foldcase_utf8((const uint8_t *)"A\xC0\xAF", 3, out, &out_len));
 }
 
 int main(void) {
@@ -179,6 +192,6 @@ int main(void) {
   test_is_valid_utf8();
   test_is_scalar();
   test_category();
-  test_foldcase_utf8();
+  test_case_utf8();
   return CHECK_DONE();
 }

@@ -54,6 +54,9 @@ static const struct {
     {"return", 0x0D}, {"space", 0x20},     {"tab", 0x09},
 };
 
+/* The length of the longest name above. */
+enum { MAX_CHARACTER_NAME = 9 };
+
 static scheme_token make_token(scheme_token_type type,
                                scheme_lexer_position start) {
   scheme_token tok = {0};
@@ -81,6 +84,22 @@ static void append_text(scheme_lexer *lx, const uint8_t *data, size_t len,
                         error_state *e) {
   if (!chainbuf_append(lx->text, data, len))
     note_error(e, SCHEME_LEXER_ERROR_OUT_OF_MEMORY);
+}
+
+/* Appends the case folding of valid UTF-8, a character at a time. */
+static void append_folded(scheme_lexer *lx, const uint8_t *text, size_t len,
+                          error_state *e) {
+  size_t at = 0;
+  while (at < len) {
+    unicode_codepoint cp;
+    int n = unicode_decode_utf8(text + at, len - at, &cp);
+    assert(n > 0);
+    uint8_t folded[4 * UNICODE_CASE_GROWTH];
+    size_t folded_len = 0;
+    unicode_foldcase_utf8(text + at, (size_t)n, folded, &folded_len);
+    append_text(lx, folded, folded_len, e);
+    at += (size_t)n;
+  }
 }
 
 static void append_codepoint(scheme_lexer *lx, unicode_codepoint cp,
@@ -794,21 +813,23 @@ static step lex_character(scheme_lexer *lx, scheme_lexer_position start,
 
   const uint8_t *name = lx->input + name_start;
   size_t name_len = lx->cur.pos - name_start;
-  uint8_t *folded = NULL;
-  if (lx->fold_case) {
-    folded = unicode_foldcase_utf8(name, name_len, &name_len);
-    if (folded == NULL) {
-      *tok = make_error(SCHEME_LEXER_ERROR_OUT_OF_MEMORY, start);
-      return STEP_TOKEN;
-    }
-    name = folded;
+  /*
+   * Folding makes text at most three times shorter, as U+212A does, so a
+   * longer name names no character. Hexadecimal digits never come from it.
+   */
+  uint8_t folded[MAX_CHARACTER_NAME * 3 * UNICODE_CASE_GROWTH];
+  const uint8_t *key = name;
+  size_t key_len = name_len;
+  if (lx->fold_case && name_len <= MAX_CHARACTER_NAME * 3) {
+    unicode_foldcase_utf8(name, name_len, folded, &key_len);
+    key = folded;
   }
 
   bool found = false;
   for (size_t i = 0; i < sizeof(CHARACTER_NAMES) / sizeof(*CHARACTER_NAMES);
        i++) {
-    if (name_len == strlen(CHARACTER_NAMES[i].name) &&
-        memcmp(name, CHARACTER_NAMES[i].name, name_len) == 0) {
+    if (key_len == strlen(CHARACTER_NAMES[i].name) &&
+        memcmp(key, CHARACTER_NAMES[i].name, key_len) == 0) {
       tok->value.character = CHARACTER_NAMES[i].value;
       found = true;
     }
@@ -828,7 +849,6 @@ static step lex_character(scheme_lexer *lx, scheme_lexer_position start,
     tok->value.character = value;
   }
 
-  free(folded);
   if (!found)
     *tok = make_error(SCHEME_LEXER_ERROR_INVALID_CHARACTER, start);
   return STEP_TOKEN;
@@ -1006,17 +1026,10 @@ static step lex_atom(scheme_lexer *lx, size_t token_start,
     return STEP_TOKEN;
   }
 
-  if (lx->fold_case) {
-    size_t folded_len;
-    uint8_t *folded = unicode_foldcase_utf8(text, text_len, &folded_len);
-    if (folded == NULL)
-      note_error(&e, SCHEME_LEXER_ERROR_OUT_OF_MEMORY);
-    else
-      append_text(lx, folded, folded_len, &e);
-    free(folded);
-  } else {
+  if (lx->fold_case)
+    append_folded(lx, text, text_len, &e);
+  else
     append_text(lx, text, text_len, &e);
-  }
   return text_token(lx, SCHEME_TOKEN_IDENTIFIER, text_offset, start, &e, tok);
 }
 
