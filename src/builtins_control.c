@@ -117,7 +117,7 @@ SCHEME__PRIMITIVE(p_set_handlers) {
 }
 
 SCHEME__PRIMITIVE(p_uncaught) {
-  scheme__vm_stop(vm, args[0]);
+  scheme__vm_uncaught(vm, &args[0]);
   return SCHEME_OK;
 }
 

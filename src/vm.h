@@ -62,6 +62,17 @@ int scheme_vm_exit_code(const scheme_vm *vm);
 /** The object raised by the last evaluation that was not handled. */
 scheme_value scheme_vm_raised(const scheme_vm *vm);
 
+/**
+ * The calls that led to where the last evaluation failed, if an exception
+ * was not handled or a limit or an interrupt ended it, innermost first;
+ * #f if there are none or memory was short. Calls in tail position leave
+ * none. A vector: the number of calls left out after the entries, then for
+ * each entry the procedure's name, a symbol or #f, or #t for a top-level
+ * form, the line and column of the call or of where it failed, and how
+ * often it repeats.
+ */
+scheme_value scheme_vm_trace(const scheme_vm *vm);
+
 /** How many values a result holds. */
 size_t scheme_vm_value_count(scheme_value result);
 

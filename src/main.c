@@ -118,6 +118,8 @@ static bool step(const session *ss, scheme_status *status, bool *failed) {
       s = scheme_newline(gc, err);
     else if (s == SCHEME_ERROR_UNCAUGHT &&
              (s = scheme__report_raised(gc, err, scheme_vm_raised(ss->vm))) ==
+                 SCHEME_OK &&
+             (s = scheme__report_trace(gc, err, scheme_vm_trace(ss->vm))) ==
                  SCHEME_OK)
       s = scheme_newline(gc, err);
   }

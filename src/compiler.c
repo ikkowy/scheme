@@ -3849,7 +3849,8 @@ scheme_status scheme_compile(scheme_gc *gc, scheme_value env, scheme_value form,
 
   lambda *top = NULL;
   if (s == SCHEME_OK) {
-    top = new_lambda(&c, NULL, scheme_false());
+    /* #t names a top-level form for traces. */
+    top = new_lambda(&c, NULL, scheme_true());
     if (top == NULL)
       s = SCHEME_ERROR_OUT_OF_MEMORY;
   }

@@ -216,8 +216,10 @@ static void test_step_limit(void) {
         scheme_instance_eval(a, loops[k], strlen(loops[k]), &text);
     /* Some loops use up the stack first. */
     CHECK(r == SCHEME_RESULT_STEP_LIMIT || r == SCHEME_RESULT_ERROR);
+    /* With the calls that were running after a line break. */
     if (r == SCHEME_RESULT_STEP_LIMIT)
-      CHECK_EQ_BYTES(text, strlen(text), "step limit reached");
+      CHECK(strncmp(text, "step limit reached", 18) == 0 &&
+            (text[18] == '\0' || text[18] == '\n'));
     free(text);
   }
   CHECK_EVAL(a, "(let loop () (loop))", SCHEME_RESULT_STEP_LIMIT,
@@ -538,6 +540,71 @@ static bool host_reenter(scheme_call *call, void *data) {
   return true;
 }
 
+static void test_traces(void) {
+  scheme_config config = {0};
+  config.step_limit = 100000;
+  scheme_instance *a = scheme_instance_new(&config);
+  /* A call in tail position, as of h, leaves no entry. */
+  CHECK_EVAL(a,
+             "(define (f x) (car x))\n"
+             "(define (g x) (+ 1 (f x)))\n"
+             "(define (h x) (g x))\n"
+             "(list (h 5))",
+             SCHEME_RESULT_ERROR,
+             "1:15: error: car: wrong type of argument 5\n"
+             "  1:15: in f\n"
+             "  2:20: in g\n"
+             "  4:7: at top level");
+  /* Where it was raised, though a guard raises it again. */
+  CHECK_EVAL(a,
+             "(define (k) (list (raise 'boom)))\n"
+             "(guard (e (#f 1)) (list (k)))",
+             SCHEME_RESULT_ERROR,
+             "uncaught exception: boom\n"
+             "  1:19: in k\n"
+             "  2:25: in a lambda\n"
+             "  2:1: at top level");
+  CHECK_EVAL(a, "(guard (e (#t 1)) (list (g 5)))", SCHEME_RESULT_OK, "1\n");
+  /* A top-level form alone, which the position tells already. */
+  CHECK_EVAL(a, "(car 1)", SCHEME_RESULT_ERROR,
+             "1:1: error: car: wrong type of argument 1");
+  /* Recursion repeats an entry, and deep recursion is cut short. */
+  CHECK_EVAL(a,
+             "(define (r n) (if (= n 0) (car n) (+ 1 (r (- n 1)))))\n"
+             "(r 50)",
+             SCHEME_RESULT_ERROR,
+             "1:27: error: car: wrong type of argument 0\n"
+             "  1:27: in r\n"
+             "  1:40: in r, 50 times");
+  CHECK_EVAL(a,
+             "(define (p n) (if (= n 0) (car n) (+ 1 (q (- n 1)))))\n"
+             "(define (q n) (+ 1 (p n)))\n"
+             "(p 30)",
+             SCHEME_RESULT_ERROR,
+             "1:27: error: car: wrong type of argument 0\n"
+             "  1:27: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
+             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
+             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
+             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
+             "  1:40: in p\n  2:20: in q\n  1:40: in p\n  2:20: in q\n"
+             "  and 41 more calls");
+  /* Where a limit stopped the program. */
+  CHECK_EVAL_HAS(a, "(define (s) (+ 1 (s)))\n(s)", SCHEME_RESULT_STEP_LIMIT,
+                 "step limit reached\n  1:18: in s, ");
+  CHECK_EVAL(a, "(define (l) (l))\n(list (l))", SCHEME_RESULT_STEP_LIMIT,
+             "step limit reached\n  1:13: in l\n  2:7: at top level");
+  scheme_instance_free(a);
+
+  /* Running out of memory tells no more, for hosts that match the text. */
+  config.step_limit = 0;
+  config.memory_limit = 1 << 20;
+  a = scheme_instance_new(&config);
+  CHECK(a != NULL);
+  CHECK_EVAL(a, "(define (m n) (cons 1 (m (+ n 1))))\n(m 0)",
+             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+  scheme_instance_free(a);
+}
+
 static void test_host_procedures(void) {
   scheme_instance *a = scheme_instance_new(NULL);
   int64_t base = 100;
@@ -617,6 +684,7 @@ int main(void) {
   test_circular();
   test_regressions();
   test_failed_compilation();
+  test_traces();
   test_small_heap();
   test_host_procedures();
   test_threads();

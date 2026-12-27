@@ -29,7 +29,9 @@ enum {
   /* Stack kept between evaluations. */
   RETAINED_STACK = 1 << 16,
   /* Room for raising the error when the stack overflows. */
-  STACK_RESERVE = 4096
+  STACK_RESERVE = 4096,
+  /* Entries of a trace; the calls beyond are only counted. */
+  TRACE_ENTRIES = 20
 };
 
 #define DEFAULT_STACK_LIMIT ((size_t)1 << 24)
@@ -46,6 +48,7 @@ enum {
   REG_RAISE,  /* the procedure raise */
   REG_INVOKE, /* how continuations are called */
   REG_RAISED,
+  REG_TRACE, /* of the last evaluation that failed, or #f */
   REG_RESULT,
   REG_HALT, /* the closure the outermost call returns to */
   REG_TEMP,
@@ -174,6 +177,73 @@ static scheme_lexer_position current_position(const scheme_vm *vm) {
     pc = fixnum_index(STACK[fp - 1]) - 1;
     fp = fixnum_index(STACK[fp - 2]);
   }
+}
+
+/*
+ * Walks the calls with a source position from the running instruction up,
+ * putting the first TRACE_ENTRIES of them into trace, if not #f, as
+ * scheme_vm_trace() tells, and counts them. A call that repeats the one
+ * before, as recursion makes, adds to its count.
+ */
+static void walk_trace(scheme_vm *vm, scheme_value trace, size_t *entries,
+                       size_t *omitted) {
+  const scheme__code *code = vm->code, *last = NULL;
+  size_t pc = vm->insn, fp = vm->fp, last_pc = 0, n = 0, more = 0;
+  size_t repeats = 0;
+  for (;;) {
+    scheme_lexer_position p;
+    if (find_line(code, pc, &p)) {
+      if (code == last && pc == last_pc) {
+        if (more > 0)
+          more++;
+        else
+          repeats++;
+      } else if (n < TRACE_ENTRIES) {
+        n++;
+        repeats = 1;
+        if (!scheme_is_false(trace)) {
+          size_t at = 1 + 4 * (n - 1);
+          scheme_vector_set(vm->gc, trace, at, code->name);
+          scheme_vector_set(vm->gc, trace, at + 1,
+                            scheme_make_fixnum((intptr_t)p.line));
+          scheme_vector_set(vm->gc, trace, at + 2,
+                            scheme_make_fixnum((intptr_t)p.column));
+        }
+      } else {
+        more++;
+      }
+      if (n > 0 && more == 0 && !scheme_is_false(trace))
+        scheme_vector_set(vm->gc, trace, 4 * n,
+                          scheme_make_fixnum((intptr_t)repeats));
+      last = code;
+      last_pc = pc;
+    }
+    if (fp < 3)
+      break;
+    scheme_value closure = STACK[fp - 3];
+    if (scheme_is_eq(closure, vm->regs[REG_HALT]))
+      break;
+    code = scheme__code_of(scheme__closure_of(closure)->code);
+    pc = fixnum_index(STACK[fp - 1]) - 1;
+    fp = fixnum_index(STACK[fp - 2]);
+  }
+  *entries = n;
+  *omitted = more;
+}
+
+/* Keeps the trace of the running instruction; none if memory is short. */
+static void note_trace(scheme_vm *vm) {
+  size_t entries, omitted;
+  vm->regs[REG_TRACE] = scheme_false();
+  walk_trace(vm, scheme_false(), &entries, &omitted);
+  scheme_value trace;
+  if (entries == 0 ||
+      !scheme_make_vector(vm->gc, 1 + 4 * entries, scheme_false(), &trace))
+    return;
+  /* The collection the vector may have taken moves no stack slot. */
+  walk_trace(vm, trace, &entries, &omitted);
+  scheme_vector_set(vm->gc, trace, 0, scheme_make_fixnum((intptr_t)omitted));
+  vm->regs[REG_TRACE] = trace;
 }
 
 /* Continues at the record below base with value as the result. */
@@ -1208,6 +1278,7 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
   if (!scheme__list_length(args, &argc))
     return SCHEME_ERROR_WRONG_TYPE;
   vm->in_reserve = false;
+  vm->regs[REG_TRACE] = scheme_false();
   SP = 0;
   if (vm->stack_cap > RETAINED_STACK) {
     /* Gives back what a deep recursion left behind. */
@@ -1249,6 +1320,9 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
     vm->regs[REG_RESULT] = value;
     *result = value;
   } else {
+    if (s == SCHEME_ERROR_STEP_LIMIT || s == SCHEME_ERROR_TIMEOUT ||
+        s == SCHEME_ERROR_INTERRUPTED)
+      note_trace(vm);
     vm->regs[REG_WINDERS] = scheme_empty_list();
     vm->regs[REG_HANDLERS] = scheme_empty_list();
   }
@@ -1269,6 +1343,7 @@ scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
                              const scheme_source_map *map, scheme_value *result,
                              scheme_syntax_error *error) {
   vm->regs[REG_RESULT] = scheme_false();
+  vm->regs[REG_TRACE] = scheme_false();
   scheme_value thunk;
   scheme_status s =
       scheme_compile(vm->gc, vm->regs[REG_ENV], form, map, &thunk, error);
@@ -1281,6 +1356,10 @@ scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
 
 scheme_value scheme_vm_raised(const scheme_vm *vm) {
   return vm->regs[REG_RAISED];
+}
+
+scheme_value scheme_vm_trace(const scheme_vm *vm) {
+  return vm->regs[REG_TRACE];
 }
 
 scheme_value scheme_vm_environment(const scheme_vm *vm) {
@@ -1565,6 +1644,11 @@ scheme_status scheme__vm_raise(scheme_vm *vm, scheme_value obj) {
   if (!scheme_make_pair(vm->gc, obj, scheme_empty_list(), &list))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   return scheme__vm_tail_call(vm, vm->regs[REG_RAISE], 0, 0, list);
+}
+
+void scheme__vm_uncaught(scheme_vm *vm, scheme_value *obj) {
+  note_trace(vm);
+  scheme__vm_stop(vm, *obj);
 }
 
 void scheme__vm_stop(scheme_vm *vm, scheme_value obj) {

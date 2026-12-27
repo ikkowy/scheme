@@ -109,6 +109,12 @@ scheme_status scheme__vm_raise(scheme_vm *vm, scheme_value obj);
 /** Ends the evaluation because no handler took obj. */
 void scheme__vm_stop(scheme_vm *vm, scheme_value obj);
 
+/**
+ * Like scheme__vm_stop(), noting the calls that led here first, which may
+ * collect; obj is a root, such as an argument.
+ */
+void scheme__vm_uncaught(scheme_vm *vm, scheme_value *obj);
+
 /** Ends the evaluation because the program exits with obj. */
 void scheme__vm_exit(scheme_vm *vm, scheme_value obj);
 

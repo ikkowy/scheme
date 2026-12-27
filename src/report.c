@@ -2,6 +2,8 @@
 
 #include "error_object.h"
 #include "printer.h"
+#include "symbol.h"
+#include "vector.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -72,6 +74,54 @@ scheme_status scheme__report_raised(scheme_gc *gc, scheme_value port,
   SCHEME_GC_UNPROTECT(gc, slow);
   SCHEME_GC_UNPROTECT(gc, l);
   SCHEME_GC_UNPROTECT(gc, obj);
+  return s;
+}
+
+/* Writes format with the decimal digits of n in place of its %zu. */
+static scheme_status report_count(scheme_gc *gc, scheme_value port,
+                                  const char *format, size_t n) {
+  char text[64];
+  int len = snprintf(text, sizeof(text), format, n);
+  return scheme_write_utf8(gc, port, (const uint8_t *)text, (size_t)len);
+}
+
+scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
+                                   scheme_value trace) {
+  if (!scheme_is_vector(trace))
+    return SCHEME_OK;
+  size_t entries = (scheme_vector_length(trace) - 1) / 4;
+  size_t omitted = (size_t)scheme_fixnum_value(scheme_vector_ref(trace, 0));
+  if (entries == 1 && omitted == 0 &&
+      scheme_is_eq(scheme_vector_ref(trace, 1), scheme_true()) &&
+      scheme_fixnum_value(scheme_vector_ref(trace, 4)) == 1)
+    return SCHEME_OK;
+  SCHEME_GC_PROTECT(gc, trace);
+  scheme_status s = SCHEME_OK;
+  for (size_t k = 0; k < entries && s == SCHEME_OK; k++) {
+    size_t at = 1 + 4 * k;
+    scheme_value name = scheme_vector_ref(trace, at);
+    scheme_lexer_position p = {
+        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 1)),
+        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 2))};
+    size_t repeats =
+        (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 3));
+    s = scheme__report_text(gc, port, "\n  ");
+    if (s == SCHEME_OK)
+      s = scheme__report_position(gc, port, p);
+    if (s == SCHEME_OK && scheme_is_symbol(name)) {
+      s = scheme__report_text(gc, port, "in ");
+      if (s == SCHEME_OK)
+        s = scheme_write(gc, scheme_vector_ref(trace, at), port, SCHEME_WRITE);
+    } else if (s == SCHEME_OK) {
+      s = scheme__report_text(
+          gc, port, scheme_is_false(name) ? "in a lambda" : "at top level");
+    }
+    if (s == SCHEME_OK && repeats > 1)
+      s = report_count(gc, port, ", %zu times", repeats);
+  }
+  if (s == SCHEME_OK && omitted > 0)
+    s = report_count(gc, port, "\n  and %zu more calls", omitted);
+  SCHEME_GC_UNPROTECT(gc, trace);
   return s;
 }
 
