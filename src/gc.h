@@ -10,8 +10,6 @@
  * at young objects only. Every store into a field of an existing object
  * must therefore be followed by scheme__gc_write_barrier(), which the
  * setters such as scheme_set_car() do themselves.
- *
- * See design/gc.md for the details.
  */
 
 #ifndef SCHEME_GC_H
