@@ -119,7 +119,7 @@ scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
   size_t omitted = (size_t)scheme_fixnum_value(scheme_vector_ref(trace, 0));
   if (entries == 1 && omitted == 0 &&
       scheme_is_eq(scheme_vector_ref(trace, 1), scheme_true()) &&
-      scheme_fixnum_value(scheme_vector_ref(trace, SLOTS - 1)) == 1)
+      scheme_fixnum_value(scheme_vector_ref(trace, 5)) == 1)
     return SCHEME_OK;
   SCHEME_GC_PROTECT(gc, trace);
   scheme_status s = SCHEME_OK;
@@ -131,12 +131,13 @@ scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
     scheme_lexer_position p = {
         (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 2)),
         (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 3))};
-    size_t repeats =
+    size_t times =
         (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 4));
     size_t span = (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 5));
     if (span > 1) {
       cycle_left = cycle_span = span;
-      cycle_repeats = repeats;
+      cycle_repeats =
+          (size_t)scheme_fixnum_value(scheme_vector_ref(trace, at + 6));
     }
     s = scheme__report_text(gc, port, "\n  ");
     if (s == SCHEME_OK)
@@ -149,10 +150,10 @@ scheme_status scheme__report_trace(scheme_gc *gc, scheme_value port,
       s = scheme__report_text(
           gc, port, scheme_is_false(name) ? "in a lambda" : "at top level");
     }
-    if (s == SCHEME_OK && span == 1 && repeats > 1)
-      s = report_count(gc, port, ", %zu times", repeats);
+    if (s == SCHEME_OK && times > 1)
+      s = report_count(gc, port, ", %zu times", times);
     if (s == SCHEME_OK && cycle_left > 0 && --cycle_left == 0) {
-      s = report_count(gc, port, "\n  the %zu calls above", cycle_span);
+      s = report_count(gc, port, "\n  the %zu lines above", cycle_span);
       if (s == SCHEME_OK)
         s = report_count(gc, port, ", %zu times", cycle_repeats);
     }

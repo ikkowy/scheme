@@ -244,6 +244,16 @@ void scheme__port_end_read(scheme_value port);
 /** Makes the reader fold case on an input port, as #!fold-case does. */
 scheme_status scheme__port_fold_case(scheme_gc *gc, scheme_value port);
 
+/**
+ * Makes room for n more bytes of output, without collecting, in an output
+ * port held in memory; other ports pass their output on and need none.
+ * Returns false if memory ran out.
+ */
+bool scheme__port_try_reserve(scheme_gc *gc, scheme_value port, size_t n);
+
+/** Whether output to the port stays in memory, which grows it. */
+bool scheme__port_in_memory(scheme_value port);
+
 /** Closes the port without flushing; for the collector. */
 void scheme__port_finalize(scheme__port *port);
 

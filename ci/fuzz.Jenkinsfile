@@ -2,8 +2,8 @@
 // fuzz.Dockerfile, runs the tests in that build, then fuzzes each target in
 // turn for its share of the hours. The corpus stays in a Docker volume from
 // run to run; inputs that failed are archived.
-// Crashes and leaks fail the build, running out of memory or time makes it
-// unstable.
+// Crashes, leaks, undefined behavior and fuzzing that could not run fail
+// the build, running out of memory or time makes it unstable.
 
 // Shares of the time, in percent.
 def TARGETS = [['eval', 40], ['api', 30], ['reader', 14], ['lexer', 8],
@@ -33,6 +33,7 @@ pipeline {
   }
   environment {
     CC = 'clang'
+    UBSAN_OPTIONS = 'print_stacktrace=1'
   }
   stages {
     stage('Build') {
@@ -67,7 +68,7 @@ pipeline {
             } else if (status == 2) {
               stalled << target
             } else if (status != 0) {
-              error("fuzz_${target} could not run: ${status}")
+              error("fuzz_${target} could not run (${status}), see fuzz-out")
             }
           }
           if (crashed) {

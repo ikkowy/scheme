@@ -119,6 +119,15 @@ static scheme_status put_bytes(scheme_gc *gc, scheme__port *p,
   return SCHEME_OK;
 }
 
+bool scheme__port_try_reserve(scheme_gc *gc, scheme_value port, size_t n) {
+  scheme__port *p = port_of(port);
+  return p->ops != NULL || reserve(gc, p, n, false);
+}
+
+bool scheme__port_in_memory(scheme_value port) {
+  return port_of(port)->ops == NULL;
+}
+
 /* CR, LF and CR LF each end one line, as in the lexer. */
 static void consume_char(scheme__port *p, unicode_codepoint cp, int size) {
   p->pos += (size_t)size;

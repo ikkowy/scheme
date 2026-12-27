@@ -10,7 +10,9 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 
 option(SCHEME_SANITIZE "Build with ASan and UBSan" OFF)
 if(SCHEME_SANITIZE)
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    # Undefined behavior stops the program, so tests and fuzzers see it.
+    add_compile_options(-fsanitize=address,undefined
+        -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
     # Fresh heap blocks after each collection reveal stale addresses.
     add_compile_definitions(SCHEME_GC_FRESH_SPACES)
     add_link_options(-fsanitize=address,undefined)
@@ -19,8 +21,7 @@ endif()
 # Fuzz targets for libFuzzer, which needs Clang:
 #   CC=clang cmake -DSCHEME_FUZZ=ON -DSCHEME_SANITIZE=ON <source dir>
 #   ./fuzz_reader -dict=<source dir>/fuzz/scheme.dict <corpus dir>
-#   ./fuzz_eval -len_control=0 -fork=2 -ignore_ooms=1 -ignore_timeouts=1 <corpus>
-#   ./fuzz_api -fork=2 -ignore_ooms=1 -ignore_timeouts=1 <corpus dir>
+# ci/fuzz.sh runs a target with the options it needs, for a given time.
 option(SCHEME_FUZZ "Build the fuzz targets" OFF)
 if(SCHEME_FUZZ)
     add_compile_options(-fsanitize=fuzzer-no-link)

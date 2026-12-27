@@ -815,7 +815,7 @@ static step lex_character(scheme_lexer *lx, scheme_lexer_position start,
   size_t name_len = lx->cur.pos - name_start;
   /*
    * Folding makes text at most three times shorter, as U+212A does, so a
-   * longer name names no character. Hexadecimal digits never come from it.
+   * longer name names no character.
    */
   uint8_t folded[MAX_CHARACTER_NAME * 3 * UNICODE_CASE_GROWTH];
   const uint8_t *key = name;
@@ -835,15 +835,31 @@ static step lex_character(scheme_lexer *lx, scheme_lexer_position start,
     }
   }
 
+  /*
+   * No character folds to x, but U+FB00 does to ff. As leading zeros make
+   * the digits any number, they fold a character at a time.
+   */
   if (!found && (name[0] == 'x' || name[0] == 'X')) {
     unicode_codepoint value = 0;
     found = true;
-    for (size_t i = 1; i < name_len && found; i++) {
-      int digit = hex_value(name[i]);
-      if (digit < 0 || value > 0x10FFFF)
-        found = false;
-      else
-        value = value * 16 + (unicode_codepoint)digit;
+    for (size_t at = 1; at < name_len && found;) {
+      const uint8_t *digits = name + at;
+      size_t n = 1, digits_len = 1;
+      uint8_t buf[4 * UNICODE_CASE_GROWTH];
+      if (lx->fold_case) {
+        unicode_codepoint cp;
+        n = (size_t)unicode_decode_utf8(name + at, name_len - at, &cp);
+        unicode_foldcase_utf8(name + at, n, buf, &digits_len);
+        digits = buf;
+      }
+      for (size_t i = 0; i < digits_len && found; i++) {
+        int digit = hex_value(digits[i]);
+        if (digit < 0 || value > 0x10FFFF)
+          found = false;
+        else
+          value = value * 16 + (unicode_codepoint)digit;
+      }
+      at += n;
     }
     found = found && unicode_is_scalar(value);
     tok->value.character = value;

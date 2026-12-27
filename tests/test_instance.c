@@ -209,6 +209,16 @@ static void test_memory_limit(void) {
              "(write d) 'ok",
              SCHEME_RESULT_OK, "ok\n");
   scheme_instance_free(a);
+  /* So does a string port the writing grows. */
+  config.memory_limit = 1410 << 10;
+  a = scheme_instance_new(&config);
+  CHECK_EVAL(a,
+             "(define s (make-string 60000 #\\a))"
+             "(define g (make-list 50000 0)) (set! g #f)"
+             "(define p (open-output-string))"
+             "(write s p) (string-length (get-output-string p))",
+             SCHEME_RESULT_OK, "60002\n");
+  scheme_instance_free(a);
 }
 
 static void test_step_limit(void) {
@@ -634,7 +644,7 @@ static void test_traces(void) {
              SCHEME_RESULT_ERROR,
              "1:27: error: car: wrong type of argument 0\n"
              "  1:27: in p\n  2:20: in q\n  1:40: in p\n"
-             "  the 2 calls above, 30 times");
+             "  the 2 lines above, 30 times");
   /* A cycle of three, and one that only begins again at the end. */
   CHECK_EVAL(a,
              "(define (a n) (if (= n 0) (car n) (+ 1 (b n))))\n"
@@ -644,14 +654,27 @@ static void test_traces(void) {
              SCHEME_RESULT_ERROR,
              "1:27: error: car: wrong type of argument 0\n"
              "  1:27: in a\n  3:20: in c\n  2:20: in b\n  1:40: in a\n"
-             "  the 3 calls above, 10 times\n"
+             "  the 3 lines above, 10 times\n"
              "  4:7: at top level");
   CHECK_EVAL(a, "(list (q 5))", SCHEME_RESULT_ERROR,
              "1:27: error: car: wrong type of argument 0\n"
              "  1:27: in p\n  2:20: in q\n  1:40: in p\n"
-             "  the 2 calls above, 5 times\n"
+             "  the 2 lines above, 5 times\n"
              "  2:20: in q\n"
              "  1:7: at top level");
+  /* A cycle that holds recursion of its own. */
+  CHECK_EVAL(a,
+             "(define (a n k)\n"
+             "  (if (= n 0) (car '())\n"
+             "      (if (> k 0) (+ 1 (a n (- k 1))) (+ 1 (b (- n 1))))))\n"
+             "(define (b n) (+ 1 (a n 2)))\n"
+             "(list (b 100))",
+             SCHEME_RESULT_ERROR,
+             "2:15: error: car: wrong type of argument ()\n"
+             "  2:15: in a\n  4:20: in b\n  3:44: in a\n  3:24: in a, 2 times\n"
+             "  the 3 lines above, 100 times\n"
+             "  4:20: in b\n"
+             "  5:7: at top level");
   /* A cycle that begins the 20th entry is kept whole. */
   char program[2048];
   size_t len = 0;
@@ -665,7 +688,7 @@ static void test_traces(void) {
            "(list (r 7))");
   CHECK_EVAL_HAS(a, program, SCHEME_RESULT_ERROR,
                  "  1:19: in f0\n  19:32: in p\n  2:20: in q\n"
-                 "  19:43: in p\n  the 2 calls above, 4 times\n"
+                 "  19:43: in p\n  the 2 lines above, 4 times\n"
                  "  and 8 more calls");
   /* Where a limit stopped the program. */
   CHECK_EVAL_HAS(a, "(define (s) (+ 1 (s)))\n(s)", SCHEME_RESULT_STEP_LIMIT,

@@ -21,7 +21,10 @@ typedef enum {
   SCHEME_DISPLAY
 } scheme_write_style;
 
-/** Writes datum to a textual output port. */
+/**
+ * Writes datum to a textual output port. May collect garbage first, which
+ * moves objects other than the port and datum.
+ */
 scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
                            scheme_write_style style);
 

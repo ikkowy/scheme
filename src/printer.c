@@ -3,6 +3,7 @@
 #include "bytevector.h"
 #include "idmap.h"
 #include "number_text.h"
+#include "port.h"
 #include "procedure.h"
 #include "record.h"
 #include "str.h"
@@ -20,8 +21,11 @@ typedef struct {
   uint8_t buf[512];
   size_t len;
   scheme_status status;
-  /* Walks the way of writing without writing. */
+  /* Walks the way of writing without writing, counting what it would. */
   bool measuring;
+  /* Whether the walk takes atoms too, to size a port held in memory. */
+  bool sizing;
+  size_t measured;
 } output;
 
 static void flush_output(output *o) {
@@ -32,8 +36,10 @@ static void flush_output(output *o) {
 
 /* Each piece is complete UTF-8, so the buffer never splits a character. */
 static void emit(output *o, const char *s, size_t n) {
-  if (o->measuring)
+  if (o->measuring) {
+    o->measured += n;
     return;
+  }
   if (o->status != SCHEME_OK)
     return;
   if (n > sizeof(o->buf) - o->len)
@@ -441,6 +447,14 @@ static bool write_label(output *o, idmap *labels, scheme_value v,
 /* Writes datum with the stack in t, which it grows as it needs to. */
 static void write_datum(output *o, scheme_value datum, idmap *labels,
                         bool display, tasks *t) {
+  /* An atom alone needs no stack. */
+  if (!is_compound(datum)) {
+    if (scheme_is_vector(datum))
+      emit_string(o, "#()");
+    else if (!o->measuring || o->sizing)
+      write_atom(o, datum, display);
+    return;
+  }
   size_t count = 0;
   t->depth = 0;
   if (!push_task(t, TASK_VALUE, datum, 0))
@@ -463,7 +477,7 @@ static void write_datum(output *o, scheme_value datum, idmap *labels,
           emit_string(o, "#(");
           ok = push_task(t, TASK_VECTOR, k.value, 0);
         }
-      } else if (!o->measuring) {
+      } else if (!o->measuring || o->sizing) {
         write_atom(o, k.value, display);
       }
       break;
@@ -498,8 +512,9 @@ static void write_datum(output *o, scheme_value datum, idmap *labels,
 }
 
 /*
- * Finds the labels and grows the stack as far as writing will take it, so
- * that writing allocates no more than its atoms need.
+ * Finds the labels, grows the stack as far as writing will take it and
+ * makes room in a port held in memory for all that is written, so that
+ * writing allocates no more than its atoms need.
  */
 static scheme_status prepare(output *o, scheme_value datum,
                              scheme_write_style style, idmap **labels,
@@ -509,13 +524,16 @@ static scheme_status prepare(output *o, scheme_value datum,
     return SCHEME_ERROR_OUT_OF_MEMORY;
   scheme_status s =
       find_labels(o->gc, datum, style == SCHEME_WRITE_SHARED, *labels);
-  if (s != SCHEME_OK || !is_compound(datum))
+  if (s != SCHEME_OK)
     return s;
   o->measuring = true;
+  o->measured = 0;
   write_datum(o, datum, *labels, style == SCHEME_DISPLAY, t);
   o->measuring = false;
   s = o->status;
   o->status = SCHEME_OK;
+  if (s == SCHEME_OK && !scheme__port_try_reserve(o->gc, o->port, o->measured))
+    s = SCHEME_ERROR_OUT_OF_MEMORY;
   /* Back to labels not written yet, which changes no entry. */
   size_t index = 0;
   uintptr_t key, value;
@@ -535,7 +553,11 @@ scheme_status scheme_write(scheme_gc *gc, scheme_value datum, scheme_value port,
   SCHEME_GC_PROTECT_ARRAY(gc, args);
   /* The datum is walked with pointers into it. */
   scheme__gc_inhibit(gc);
-  output o = {.gc = gc, .port = port, .len = 0, .status = SCHEME_OK};
+  output o = {.gc = gc,
+              .port = port,
+              .len = 0,
+              .status = SCHEME_OK,
+              .sizing = scheme__port_in_memory(port)};
   tasks t = {gc, NULL, 0, 0};
   idmap *labels = NULL;
   /*

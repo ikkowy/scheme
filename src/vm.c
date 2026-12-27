@@ -188,14 +188,19 @@ static scheme_lexer_position current_position(const scheme_vm *vm,
   }
 }
 
-/* A call of a trace; code and the symbol of its file never move. */
+/*
+ * A call of a trace, repeated times in a row as recursion makes; code and
+ * the symbol of its file never move.
+ */
 typedef struct {
   const scheme__code *code;
   size_t pc;
   scheme_lexer_position position;
   scheme_value file;
+  size_t times;
+  /* As scheme_vm_trace() tells; the repeats count at the head of a cycle. */
+  size_t span;
   size_t repeats;
-  size_t span; /* as scheme_vm_trace() tells */
 } trace_entry;
 
 /*
@@ -212,27 +217,42 @@ typedef struct {
   size_t cycle;
   size_t matched;
   bool full;
+  /* The call still repeating, not yet added. */
+  trace_entry pending;
 } trace_walk;
 
 static bool same_call(const trace_entry *a, const trace_entry *b) {
   return a->code == b->code && a->pc == b->pc;
 }
 
+static bool same_entry(const trace_entry *a, const trace_entry *b) {
+  return same_call(a, b) && a->times == b->times;
+}
+
+/* The calls an entry stands for, with those of its cycle. */
+static size_t entry_calls(const trace_walk *w, size_t k) {
+  const trace_entry *e = &w->items[k];
+  size_t calls = 0;
+  for (size_t j = 0; j < e->span; j++)
+    calls += w->items[k + j].times;
+  return calls * e->repeats;
+}
+
 static void add_entry(trace_walk *w, const trace_entry *e) {
   if (w->full || w->len == sizeof(w->items) / sizeof(*w->items)) {
     w->full = true;
-    w->omitted++;
+    w->omitted += e->times;
     return;
   }
   w->items[w->len] = *e;
-  w->items[w->len].repeats = 1;
   w->items[w->len].span = 1;
+  w->items[w->len].repeats = 1;
   w->len++;
   /* The shortest cycle that shows twice at the end folds up. */
-  for (size_t k = 1; k <= TRACE_CYCLE && 2 * k <= w->len - w->open; k++) {
+  for (size_t k = 2; k <= TRACE_CYCLE && 2 * k <= w->len - w->open; k++) {
     size_t i = 0;
     while (i < k &&
-           same_call(&w->items[w->len - 2 * k + i], &w->items[w->len - k + i]))
+           same_entry(&w->items[w->len - 2 * k + i], &w->items[w->len - k + i]))
       i++;
     if (i == k) {
       w->len -= k;
@@ -248,7 +268,7 @@ static void add_entry(trace_walk *w, const trace_entry *e) {
   }
 }
 
-/* Ends the cycle at the end, keeping the calls that only began it again. */
+/* Ends the cycle at the end, keeping the entries that only began it again. */
 static void end_cycle(trace_walk *w) {
   size_t start = w->cycle, matched = w->matched;
   w->matched = 0;
@@ -259,10 +279,11 @@ static void end_cycle(trace_walk *w) {
   }
 }
 
-static void add_call(trace_walk *w, const trace_entry *e) {
+/* Adds a call with the times it repeated in a row. */
+static void add_repeated(trace_walk *w, const trace_entry *e) {
   if (w->cycle != SIZE_MAX) {
     size_t span = w->items[w->cycle].span;
-    if (same_call(&w->items[w->cycle + w->matched], e)) {
+    if (same_entry(&w->items[w->cycle + w->matched], e)) {
       if (++w->matched == span) {
         w->items[w->cycle].repeats++;
         w->matched = 0;
@@ -272,6 +293,18 @@ static void add_call(trace_walk *w, const trace_entry *e) {
     end_cycle(w);
   }
   add_entry(w, e);
+}
+
+/* A call repeating the one before adds to it, so cycles take repeats. */
+static void add_call(trace_walk *w, const trace_entry *e) {
+  if (w->pending.times > 0 && same_call(&w->pending, e)) {
+    w->pending.times++;
+    return;
+  }
+  if (w->pending.times > 0)
+    add_repeated(w, &w->pending);
+  w->pending = *e;
+  w->pending.times = 1;
 }
 
 /*
@@ -284,7 +317,7 @@ static void walk_trace(scheme_vm *vm, trace_walk *w) {
   size_t pc = vm->insn, fp = vm->fp;
   *w = (trace_walk){.cycle = SIZE_MAX};
   for (;;) {
-    trace_entry e = {code, pc, NO_POSITION, scheme_false(), 1, 1};
+    trace_entry e = {code, pc, NO_POSITION, scheme_false(), 1, 1, 1};
     if (find_line(code, pc, &e.position, &e.file))
       add_call(w, &e);
     if (fp < 3)
@@ -296,6 +329,8 @@ static void walk_trace(scheme_vm *vm, trace_walk *w) {
     pc = fixnum_index(STACK[fp - 1]) - 1;
     fp = fixnum_index(STACK[fp - 2]);
   }
+  if (w->pending.times > 0)
+    add_repeated(w, &w->pending);
   if (w->cycle != SIZE_MAX)
     end_cycle(w);
 }
@@ -309,8 +344,8 @@ static void note_trace(scheme_vm *vm) {
   size_t n = 0;
   while (n < w.len && n < TRACE_ENTRIES)
     n += w.items[n].span;
-  for (size_t k = n; k < w.len; k++)
-    w.omitted += w.items[k].span * w.items[k].repeats;
+  for (size_t k = n; k < w.len; k += w.items[k].span)
+    w.omitted += entry_calls(&w, k);
   scheme_value trace;
   if (n == 0 || !scheme_make_vector(vm->gc, 1 + SCHEME__TRACE_SLOTS * n,
                                     scheme_false(), &trace))
@@ -323,8 +358,9 @@ static void note_trace(scheme_vm *vm) {
         e->file,
         scheme_make_fixnum((intptr_t)e->position.line),
         scheme_make_fixnum((intptr_t)e->position.column),
-        scheme_make_fixnum((intptr_t)e->repeats),
-        scheme_make_fixnum((intptr_t)e->span)};
+        scheme_make_fixnum((intptr_t)e->times),
+        scheme_make_fixnum((intptr_t)e->span),
+        scheme_make_fixnum((intptr_t)e->repeats)};
     for (size_t j = 0; j < SCHEME__TRACE_SLOTS; j++)
       scheme_vector_set(vm->gc, trace, 1 + SCHEME__TRACE_SLOTS * k + j,
                         slots[j]);

@@ -2,7 +2,7 @@
 
 #include "unicode.h"
 
-#include <assert.h>
+#include <stdlib.h>
 
 #include <unicase.h>
 #include <unictype.h>
@@ -122,8 +122,9 @@ static bool map_case(case_map *map, const uint8_t *s, size_t len, uint8_t *out,
     return false;
   size_t n = len * UNICODE_CASE_GROWTH;
   uint8_t *mapped = map(s, len, NULL, NULL, out, &n);
-  assert(mapped == out);
-  (void)mapped;
+  /* Unicode data beyond the bound must never write past out. */
+  if (mapped != out)
+    abort();
   *out_len = n;
   return true;
 }

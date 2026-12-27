@@ -189,7 +189,12 @@ static bool evaluate(scheme_instance *instance, sink *out, const char *text) {
   if (show)
     fprintf(stderr, "%s\n  => %d: %s\n", text, (int)r,
             result != NULL ? result : "(no text)");
-  if (result == NULL || r > SCHEME_RESULT_EXIT ||
+  /* No capability, time limit or interrupt lets anything else end it. */
+  bool possible = r == SCHEME_RESULT_OK || r == SCHEME_RESULT_ERROR ||
+                  r == SCHEME_RESULT_OUT_OF_MEMORY ||
+                  r == SCHEME_RESULT_STEP_LIMIT ||
+                  r == SCHEME_RESULT_OUTPUT_LIMIT;
+  if (result == NULL || !possible ||
       (r == SCHEME_RESULT_OUT_OF_MEMORY &&
        strcmp(result, "out of memory") != 0) ||
       (r == SCHEME_RESULT_OUTPUT_LIMIT &&
@@ -222,7 +227,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   static char calls[MAX_CALLS][MAX_TEXT];
   size_t count = 0;
   while (count < MAX_CALLS && in.at < in.size) {
-    unsigned which = next(&in) << 8 | next(&in);
+    /* Apart, as the order of operands is unspecified. */
+    unsigned which = next(&in) << 8;
+    which |= next(&in);
     unsigned argc = next(&in) % (MAX_ARGS + 1);
     char *text = calls[count];
     int n = snprintf(text, MAX_TEXT, "(keep! %u (lambda () (%s",

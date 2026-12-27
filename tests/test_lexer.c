@@ -457,6 +457,15 @@ static void test_fold_case(void) {
   lex("#!fold-case #\\SPACE #\\A", &t);
   CHECK_EQ_INT(t.tokens[0].value.character, ' ');
   CHECK_EQ_INT(t.tokens[1].value.character, 'A');
+  /* U+FB00 folds to the digits ff, U+212A to k, even in long names. */
+  lex("#!fold-case #\\x0\xEF\xAC\x80 #\\bac\xE2\x84\xAAspace"
+      " #\\x000000000000000000000000000000\xEF\xAC\x80",
+      &t);
+  CHECK_EQ_INT(t.count, 4);
+  CHECK_EQ_INT(t.tokens[0].value.character, 0xFF);
+  CHECK_EQ_INT(t.tokens[1].value.character, 0x08);
+  CHECK_EQ_INT(t.tokens[2].value.character, 0xFF);
+  check_single_error("#\\x0\xEF\xAC\x80", SCHEME_LEXER_ERROR_INVALID_CHARACTER);
 
   check_single_error("#!foo", SCHEME_LEXER_ERROR_INVALID_DIRECTIVE);
   check_single_error("#!fold-casex", SCHEME_LEXER_ERROR_INVALID_DIRECTIVE);

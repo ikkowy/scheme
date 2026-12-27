@@ -45,7 +45,7 @@ For AddressSanitizer and UndefinedBehaviorSanitizer, configure with
 and `-DSCHEME_FUZZ=ON`.
 
 `ci/fuzz.sh` fuzzes one target for a given time and keeps its corpus;
-`ci/fuzz.Jenkinsfile` runs it for all targets every night.
+`ci/fuzz.Jenkinsfile` runs it for all targets, started by hand.
 
 ## Formatting
 
