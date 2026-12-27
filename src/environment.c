@@ -1,5 +1,7 @@
 #include "environment.h"
 
+#include "symbol.h"
+
 static scheme__environment *environment_of(scheme_value v) {
   assert(scheme_is_environment(v));
   return (scheme__environment *)scheme__object_of(v);
@@ -93,9 +95,15 @@ bool scheme__environment_is_imported(scheme_value env, scheme_value symbol) {
 
 bool scheme__environment_own_cell(scheme_gc *gc, scheme_value env,
                                   scheme_value symbol, scheme_value *out) {
-  if (scheme__environment_is_imported(env, symbol))
-    return new_cell(gc, env, symbol, out);
-  return scheme__environment_cell(gc, env, symbol, out);
+  if (!scheme__environment_is_imported(env, symbol))
+    return scheme__environment_cell(gc, env, symbol, out);
+  /* A cell, which never moves. */
+  uintptr_t imported;
+  idmap_get(environment_of(env)->imported, symbol, &imported);
+  if (!new_cell(gc, env, symbol, out))
+    return false;
+  scheme__environment_set_cell(gc, *out, scheme__cell_of(imported)->value);
+  return true;
 }
 
 scheme__environment_entry scheme__environment_save(scheme_value env,
@@ -170,7 +178,9 @@ bool scheme__environment_import(scheme_gc *gc, scheme_value to,
   bool ok = true;
   while (ok && idmap_next(cells, &index, &symbol, &cell)) {
     scheme_value value = scheme__cell_of(cell)->value;
-    if (!scheme__is_unassigned(value))
+    size_t len;
+    const uint8_t *name = scheme_symbol_name_utf8((scheme_value)symbol, &len);
+    if (!scheme__is_unassigned(value) && !(len > 0 && name[0] == '%'))
       ok = scheme_environment_define(gc, to, symbol, value);
   }
   SCHEME_GC_UNPROTECT(gc, from);

@@ -20,6 +20,8 @@ typedef struct {
   scheme_value form;
   /* Where the faulty form begins; line 0 if unknown. */
   scheme_lexer_position position;
+  /* The name of its file, a symbol, or #f; rooted like form. */
+  scheme_value file;
   /* Holds the message if it comes from the program. */
   char text[200];
 } scheme_syntax_error;

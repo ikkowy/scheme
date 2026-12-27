@@ -45,10 +45,11 @@ static scheme_status report_place(scheme_gc *gc, scheme_value port,
 }
 
 scheme_status scheme__report_syntax_error(scheme_gc *gc, scheme_value port,
-                                          const scheme_syntax_error *e) {
+                                          const scheme_syntax_error *e,
+                                          const char *main) {
   scheme_value form = e->form;
   SCHEME_GC_PROTECT(gc, form);
-  scheme_status s = scheme__report_position(gc, port, e->position);
+  scheme_status s = report_place(gc, port, e->file, e->position, main);
   if (s == SCHEME_OK)
     s = scheme__report_text(gc, port, "syntax error: ");
   if (s == SCHEME_OK)

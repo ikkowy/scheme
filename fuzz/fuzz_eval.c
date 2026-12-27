@@ -857,7 +857,9 @@ static void run_sandboxed(const char *text, size_t len, uint32_t seed) {
   config.output_limit = out.limit = seed % 2 == 0 ? 1 << 12 : 1 << 6;
   config.number_bits = seed / 2 % 2 == 0 ? 0 : 4096;
   config.stack_limit = seed / 4 % 2 == 0 ? 0 : 1 << 10;
+  /* Never all zeros, which would take a key from the clock. */
   config.hash_key[0] = seed;
+  config.hash_key[1] = 1;
   config.write = count_output;
   config.data = &out;
   scheme_instance *instance = scheme_instance_new(&config);

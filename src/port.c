@@ -834,10 +834,12 @@ scheme_status scheme__port_next_token(scheme_gc *gc, scheme_value port,
     size_t n = p->len - p->pos - p->fed;
     if (n > p->chunk)
       n = p->chunk;
+    /* What the lexer took counts as fed, even if its memory does not fit. */
     bool fed = scheme_lexer_feed(p->lexer, p->buffer + p->pos + p->fed, n);
+    if (fed)
+      p->fed += n;
     if (!count_lexer(gc, p) || !fed)
       return SCHEME_ERROR_OUT_OF_MEMORY;
-    p->fed += n;
     if (p->chunk <= SIZE_MAX / 2)
       p->chunk *= 2;
   }
@@ -847,6 +849,7 @@ void scheme__port_end_read(scheme_value port) {
   scheme__port *p = port_of(port);
   size_t pending;
   scheme_lexer_pending_input(p->lexer, &pending);
+  assert(pending <= p->fed);
   size_t end = p->pos + (p->fed - pending);
   if (p->at_start && end - p->pos >= sizeof(BOM) &&
       memcmp(p->buffer + p->pos, BOM, sizeof(BOM)) == 0) {

@@ -156,6 +156,8 @@ enum {
   SYM_RENAME,
   /* The variable that holds the libraries. */
   SYM_LIBRARIES,
+  /* What marks a library loaded once its body has run. */
+  SYM_VECTOR_SET,
   SYMBOL_COUNT,
   /* What head_of() returns for a macro use. */
   HEAD_MACRO = SYMBOL_COUNT
@@ -197,7 +199,8 @@ static const char *const SYMBOLS[SYMBOL_COUNT] = {"quote",
                                                   "except",
                                                   "prefix",
                                                   "rename",
-                                                  "%libraries"};
+                                                  "%libraries",
+                                                  "vector-set!"};
 
 typedef enum {
   PARSE_EXPRESSION,
@@ -343,7 +346,12 @@ static void *allocate(compiler *c, size_t size) {
   size = (size + align - 1) / align * align;
   arena_chunk *chunk = c->arena;
   if (chunk == NULL || chunk->cap - chunk->used < size) {
-    size_t cap = size > 65536 ? size : 65536;
+    /* Small at first, since most forms are, which tight limits need. */
+    size_t cap = c->arena == NULL        ? 4096
+                 : c->arena->cap < 32768 ? 2 * c->arena->cap
+                                         : 65536;
+    if (cap < size)
+      cap = size;
     if (cap > SIZE_MAX - sizeof(*chunk))
       return NULL;
     chunk = scheme__gc_malloc(c->gc, sizeof(*chunk) + cap);
@@ -370,6 +378,13 @@ static scheme_status syntax_error(compiler *c, const char *message,
     c->error->form = datum;
     c->error->position =
         (scheme_lexer_position){position.line, position.column};
+    /* The collector waits, so the symbol needs no root here. */
+    size_t len = position.file != NULL ? strlen(position.file) : 0;
+    c->error->file = scheme_false();
+    if (len > 0 && unicode_is_valid_utf8((const uint8_t *)position.file, len) &&
+        !scheme_intern_utf8(c->gc, (const uint8_t *)position.file, len,
+                            &c->error->file))
+      c->error->file = scheme_false();
   }
   return SCHEME_ERROR_SYNTAX;
 }
@@ -1816,7 +1831,12 @@ static bool is_same_name(scheme_value a, scheme_value b) {
 /*
  * The libraries are records #(name environment exports loaded?) in a list
  * in a variable of the standard environment. An environment of #f is the
- * standard one; an export is a symbol or (external . internal).
+ * standard one; an export is a symbol or (external . internal). A library
+ * is loaded, #t, once its body has run. Before, loaded? holds the token of
+ * the compilation that parses it, and once that is done, a list of the
+ * token, so that what comes after it in that compilation may import it.
+ * A library of another compilation that never got to run its body is left
+ * for a new one.
  */
 enum { LIB_NAME, LIB_ENV, LIB_EXPORTS, LIB_LOADED, LIB_SIZE };
 
@@ -1831,8 +1851,12 @@ static scheme_value registry(const compiler *c) {
 static scheme_value find_library(const compiler *c, scheme_value name) {
   for (scheme_value l = registry(c); scheme_is_pair(l); l = scheme_cdr(l)) {
     scheme_value record = scheme_car(l);
-    if (scheme_is_vector(record) && scheme_vector_length(record) == LIB_SIZE &&
-        is_same_name(scheme_vector_ref(record, LIB_NAME), name))
+    if (!scheme_is_vector(record) || scheme_vector_length(record) != LIB_SIZE ||
+        !is_same_name(scheme_vector_ref(record, LIB_NAME), name))
+      continue;
+    scheme_value loaded = scheme_vector_ref(record, LIB_LOADED);
+    if (scheme_is_eq(loaded, scheme_true()) || scheme_is_eq(loaded, c->token) ||
+        (scheme_is_pair(loaded) && scheme_is_eq(scheme_car(loaded), c->token)))
       return record;
   }
   return scheme_false();
@@ -1846,6 +1870,7 @@ static scheme_status register_library(compiler *c, scheme_value name,
   scheme_vector_set(c->gc, record, LIB_NAME, name);
   scheme_vector_set(c->gc, record, LIB_ENV, env);
   scheme_vector_set(c->gc, record, LIB_EXPORTS, scheme_empty_list());
+  scheme_vector_set(c->gc, record, LIB_LOADED, c->token);
   scheme_status s = keep(c, record);
   if (s == SCHEME_OK &&
       !global_cell(c, c->system, c->symbols[SYM_LIBRARIES], &cell))
@@ -2266,7 +2291,7 @@ static scheme_status parse_import(compiler *c, const parse_task *t) {
                             : parse_toplevel_forms(c, forms, t->scope,
                                                    &seq->items[0], position);
     }
-    if (scheme_is_false(scheme_vector_ref(record, LIB_LOADED)))
+    if (scheme_is_eq(scheme_vector_ref(record, LIB_LOADED), c->token))
       return syntax_error(c, "library imports itself", name, position);
     s = apply_import(c, t, set, record, position);
     if (s != SCHEME_OK)
@@ -2335,7 +2360,10 @@ static scheme_status add_exports(compiler *c, scheme_value record,
   return SCHEME_OK;
 }
 
-/* Checks that the library defines what it exports, and marks it loaded. */
+/*
+ * Checks that the library defines what it exports, and ends its body with
+ * marking it loaded.
+ */
 static scheme_status finish_library(compiler *c, const parse_task *t) {
   scheme_value record = t->name;
   scheme_value env = scheme_vector_ref(record, LIB_ENV);
@@ -2348,9 +2376,29 @@ static scheme_status finish_library(compiler *c, const parse_task *t) {
       return syntax_error(c, "exported identifier is not defined", internal,
                           t->position);
   }
-  scheme_vector_set(c->gc, record, LIB_LOADED, scheme_true());
-  *t->dest = unspecified_node(c, t->position);
-  return *t->dest != NULL ? SCHEME_OK : SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme_value parsed, cell;
+  if (!scheme__environment_find(c->system, c->symbols[SYM_VECTOR_SET], &cell))
+    return syntax_error(c, "library cannot be marked loaded", t->form,
+                        t->position);
+  scheme_status s = kcons(c, c->token, scheme_empty_list(), &parsed);
+  if (s != SCHEME_OK)
+    return s;
+  scheme_vector_set(c->gc, record, LIB_LOADED, parsed);
+  /* (vector-set! record LIB_LOADED #t) */
+  scheme_value args[4] = {scheme__cell_of(cell)->value, record,
+                          scheme_make_fixnum(LIB_LOADED), scheme_true()};
+  node *call = new_node(c, NODE_CALL, t->position, 4);
+  if (call == NULL)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  for (size_t k = 0; k < 4; k++) {
+    node *n = new_node(c, NODE_CONST, t->position, 0);
+    if (n == NULL)
+      return SCHEME_ERROR_OUT_OF_MEMORY;
+    n->value = args[k];
+    call->items[k] = n;
+  }
+  *t->dest = call;
+  return SCHEME_OK;
 }
 
 /*
@@ -3311,8 +3359,8 @@ static void patch(builder *b, size_t at, size_t target) {
 
 static scheme_status add_constant(builder *b, scheme_value v, size_t *index);
 
-/* Notes where the next instruction comes from, if it is known. */
-static scheme_status mark_position(builder *b, place p) {
+/* Notes where the instruction at pc comes from, if it is known. */
+static scheme_status mark_position_at(builder *b, place p, size_t pc) {
   if (p.line == 0)
     return SCHEME_OK;
   /* The name of the file, as a symbol, which the table shares. */
@@ -3331,11 +3379,16 @@ static scheme_status mark_position(builder *b, place p) {
       !grow(b->gc, (void **)&b->lines, &b->line_cap, sizeof(*b->lines), 16))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   b->lines[b->line_count++] = (scheme__line){
-      (uint32_t)b->length, p.line < UINT32_MAX ? (uint32_t)p.line : UINT32_MAX,
+      (uint32_t)pc, p.line < UINT32_MAX ? (uint32_t)p.line : UINT32_MAX,
       p.column < UINT32_MAX ? (uint32_t)p.column : UINT32_MAX,
       p.file != NULL && p.file == b->file ? (uint32_t)b->file_index
                                           : SCHEME__NO_FILE};
   return SCHEME_OK;
+}
+
+/* Notes where the next instruction comes from, if it is known. */
+static scheme_status mark_position(builder *b, place p) {
+  return mark_position_at(b, p, b->length);
 }
 
 static scheme_status add_constant(builder *b, scheme_value v, size_t *index) {
@@ -3796,6 +3849,12 @@ static scheme_status gen_step(compiler *c, const gen_task *t) {
         (s = emit(b, op, k, 1 - (long)on_stack)) != SCHEME_OK ||
         (s = emit_word(b, (uint32_t)procedure)) != SCHEME_OK ||
         (constant && (s = emit_word(b, (uint32_t)operand)) != SCHEME_OK))
+      return s;
+    /*
+     * Calling the variable instead returns past the words after the
+     * instruction, so that the last of them tells the call's position.
+     */
+    if ((s = mark_position_at(b, n->position, b->length - 1)) != SCHEME_OK)
       return s;
     return finish(b, t->context);
   }

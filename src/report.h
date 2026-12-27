@@ -12,13 +12,14 @@ scheme_status scheme__report_position(scheme_gc *gc, scheme_value port,
 scheme_status scheme__report_text(scheme_gc *gc, scheme_value port,
                                   const char *text);
 
-scheme_status scheme__report_syntax_error(scheme_gc *gc, scheme_value port,
-                                          const scheme_syntax_error *e);
-
 /*
  * The positions below name their file unless it is main, the file being
  * evaluated, which may be NULL.
  */
+
+scheme_status scheme__report_syntax_error(scheme_gc *gc, scheme_value port,
+                                          const scheme_syntax_error *e,
+                                          const char *main);
 
 /** Writes an object raised and not handled, with an error's irritants. */
 scheme_status scheme__report_raised(scheme_gc *gc, scheme_value port,

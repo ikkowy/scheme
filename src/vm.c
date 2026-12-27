@@ -48,7 +48,8 @@ enum {
   REG_RAISE,  /* the procedure raise */
   REG_INVOKE, /* how continuations are called */
   REG_RAISED,
-  REG_TRACE, /* of the last evaluation that failed, or #f */
+  REG_TRACE,       /* of the last evaluation that failed, or #f */
+  REG_SYNTAX_FILE, /* keeps the file of a syntax error alive */
   REG_RESULT,
   REG_HALT, /* the closure the outermost call returns to */
   REG_TEMP,
@@ -1288,6 +1289,8 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
   if (!scheme__list_length(args, &argc))
     return SCHEME_ERROR_WRONG_TYPE;
   vm->in_reserve = false;
+  /* Nothing of an evaluation before stays alive or shows. */
+  vm->regs[REG_RAISED] = scheme_false();
   vm->regs[REG_TRACE] = scheme_false();
   SP = 0;
   if (vm->stack_cap > RETAINED_STACK) {
@@ -1353,12 +1356,16 @@ scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
                              const scheme_source_map *map, scheme_value *result,
                              scheme_syntax_error *error) {
   vm->regs[REG_RESULT] = scheme_false();
+  vm->regs[REG_RAISED] = scheme_false();
   vm->regs[REG_TRACE] = scheme_false();
+  vm->regs[REG_SYNTAX_FILE] = scheme_false();
   scheme_value thunk;
   scheme_status s =
       scheme_compile(vm->gc, vm->regs[REG_ENV], form, map, &thunk, error);
-  if (s == SCHEME_ERROR_SYNTAX && error != NULL)
+  if (s == SCHEME_ERROR_SYNTAX && error != NULL) {
     vm->regs[REG_RESULT] = error->form;
+    vm->regs[REG_SYNTAX_FILE] = error->file;
+  }
   if (s != SCHEME_OK)
     return s;
   return execute(vm, thunk, scheme_empty_list(), result);
@@ -1526,7 +1533,9 @@ scheme_status scheme_vm_new(scheme_gc *gc, scheme_value input,
   if (s == SCHEME_OK) {
     /*
      * Programs get copies of the variables, so that redefining one does
-     * not change the standard procedures that use it.
+     * not change the standard procedures that use it, and none of the
+     * implementation's own, such as the records of the libraries, which
+     * the compiler trusts.
      */
     vm->regs[REG_TEMP] = vm->regs[REG_ENV];
     if (!scheme_make_environment(gc, &vm->regs[REG_ENV]) ||

@@ -5,6 +5,7 @@
 #include "environment.h"
 #include "error_object.h"
 #include "str.h"
+#include "symbol.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -122,17 +123,18 @@ SCHEME__PRIMITIVE(p_uncaught) {
 }
 
 /* Raises a new error object with irritants from args[first] on. */
-static scheme_status raise_error(scheme_vm *vm, scheme_value message,
-                                 scheme_value *args, size_t first, size_t argc,
+static scheme_status raise_error(scheme_vm *vm, scheme_error_kind kind,
+                                 scheme_value message, scheme_value *args,
+                                 size_t first, size_t argc,
                                  scheme_lexer_position where,
                                  scheme_value file) {
   scheme_gc *gc = scheme__vm_gc(vm);
   scheme_value irritants, obj;
   SCHEME_GC_PROTECT(gc, message);
   SCHEME_GC_PROTECT(gc, file);
-  bool ok = scheme__list_from(gc, args + first, argc - first, &irritants) &&
-            scheme_make_error_object(gc, SCHEME_ERROR_KIND_GENERAL, message,
-                                     irritants, where, file, &obj);
+  bool ok =
+      scheme__list_from(gc, args + first, argc - first, &irritants) &&
+      scheme_make_error_object(gc, kind, message, irritants, where, file, &obj);
   SCHEME_GC_UNPROTECT(gc, file);
   SCHEME_GC_UNPROTECT(gc, message);
   return ok ? scheme__vm_raise(vm, obj) : SCHEME_ERROR_OUT_OF_MEMORY;
@@ -144,7 +146,8 @@ SCHEME__PRIMITIVE(p_error) {
     return s;
   scheme_value file;
   scheme_lexer_position where = scheme__vm_position(vm, &file);
-  return raise_error(vm, args[0], args, 1, argc, where, file);
+  return raise_error(vm, SCHEME_ERROR_KIND_GENERAL, args[0], args, 1, argc,
+                     where, file);
 }
 
 SCHEME__PRIMITIVE(p_error_object_p) {
@@ -183,6 +186,8 @@ SCHEME__PRIMITIVE(p_file_error_p) {
 }
 
 SCHEME__PRIMITIVE(p_eval) {
+  /* The compiler puts off collections, so make room first. */
+  scheme__gc_collect_if_due(scheme__vm_gc(vm));
   scheme_value env = argc > 1 ? args[1] : scheme_vm_environment(vm);
   scheme_status s = scheme__expect(vm, scheme_is_environment(env), 1);
   if (s != SCHEME_OK)
@@ -201,7 +206,8 @@ SCHEME__PRIMITIVE(p_eval) {
       return SCHEME_ERROR_OUT_OF_MEMORY;
     scheme_value file;
     scheme_lexer_position where = scheme__vm_position(vm, &file);
-    return raise_error(vm, message, args, 0, 1, where, file);
+    return raise_error(vm, SCHEME_ERROR_KIND_GENERAL, message, args, 0, 1,
+                       where, file);
   }
   return s != SCHEME_OK
              ? s
@@ -223,6 +229,8 @@ SCHEME__PRIMITIVE(p_compile_next) {
   if (s != SCHEME_OK)
     return s;
   scheme_gc *gc = scheme__vm_gc(vm);
+  /* The reader and the compiler put off collections, so make room first. */
+  scheme__gc_collect_if_due(gc);
   size_t len = scheme_string_utf8_length(args[2]);
   /* May collect, which updates args. */
   char *name = scheme__gc_temp_malloc(gc, len + 1);
@@ -242,9 +250,16 @@ SCHEME__PRIMITIVE(p_compile_next) {
   s = ok ? scheme_read(gc, args[0], map, &form, &read_error)
          : SCHEME_ERROR_OUT_OF_MEMORY;
   if (s == SCHEME_ERROR_READ) {
-    s = scheme__vm_fail(vm, s, "%zu:%zu: %s", read_error.position.line,
-                        read_error.position.column,
-                        scheme_read_error_message(&read_error));
+    /* The name of the file as a symbol in args[1], which keeps it alive. */
+    const char *file = scheme_source_map_name(map);
+    const char *text = scheme_read_error_message(&read_error);
+    scheme_value message;
+    s = scheme_intern_utf8(gc, (const uint8_t *)file, strlen(file), &args[1]) &&
+                scheme_make_string_utf8(gc, (const uint8_t *)text, strlen(text),
+                                        &message)
+            ? raise_error(vm, SCHEME_ERROR_KIND_READ, message, args, 0, 0,
+                          read_error.position, args[1])
+            : SCHEME_ERROR_OUT_OF_MEMORY;
   } else if (s == SCHEME_OK && scheme_is_eof(form)) {
     *result = form;
   } else if (s == SCHEME_OK) {
@@ -252,11 +267,12 @@ SCHEME__PRIMITIVE(p_compile_next) {
     if (s == SCHEME_ERROR_SYNTAX) {
       /* The faulty form is part of args[0], which keeps it alive. */
       args[0] = error.form;
+      args[1] = error.file;
       scheme_value message;
       s = scheme_make_string_utf8(gc, (const uint8_t *)error.message,
                                   strlen(error.message), &message)
-              ? raise_error(vm, message, args, 0, 1, error.position,
-                            scheme_false())
+              ? raise_error(vm, SCHEME_ERROR_KIND_GENERAL, message, args, 0, 1,
+                            error.position, args[1])
               : SCHEME_ERROR_OUT_OF_MEMORY;
     }
   }

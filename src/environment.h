@@ -73,7 +73,9 @@ bool scheme__environment_is_imported(scheme_value env, scheme_value symbol);
 
 /**
  * Like scheme__environment_cell(), but a variable that was imported gets a
- * cell of its own, so that defining it leaves the imported one alone.
+ * cell of its own, so that defining it leaves the imported one alone. The
+ * new cell starts with the imported value, which the variable keeps until
+ * a definition runs, if one ever does.
  */
 bool scheme__environment_own_cell(scheme_gc *gc, scheme_value env,
                                   scheme_value symbol, scheme_value *out);
@@ -104,7 +106,8 @@ bool scheme_environment_lookup(scheme_value env, scheme_value symbol,
                                scheme_value *out);
 
 /**
- * Defines in to every variable bound in from, with its present value.
+ * Defines in to every variable bound in from, with its present value, but
+ * those whose names start with %, which belong to the implementation.
  *
  * @return false if memory is exhausted.
  */

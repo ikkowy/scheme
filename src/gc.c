@@ -449,6 +449,14 @@ static bool scan_object(scheme_gc *gc, scheme__object *obj) {
       young |= visit(gc, &v);
       assert(v == cell);
     }
+    /* The cells imported stay, which defining a variable reads. */
+    index = 0;
+    while (e->imported != NULL &&
+           idmap_next(e->imported, &index, &symbol, &cell)) {
+      scheme_value v = cell;
+      young |= visit(gc, &v);
+      assert(v == cell);
+    }
     return young | visit(gc, &e->system);
   }
   case SCHEME_TYPE_CODE: {

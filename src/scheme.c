@@ -255,7 +255,7 @@ static char *collected(scheme_gc *gc, scheme_value port) {
 }
 
 /* The values of an evaluation, rooted together. */
-enum { V_INPUT, V_RESULT, V_FORM, V_REPORT, V_COUNT };
+enum { V_INPUT, V_RESULT, V_FORM, V_FILE, V_REPORT, V_COUNT };
 
 /*
  * Reads and evaluates the forms of the port in vals[V_INPUT], leaving in
@@ -281,6 +281,8 @@ static scheme_status eval_all(scheme_instance *instance, scheme_value *vals,
     s = scheme_vm_eval(instance->vm, vals[V_FORM], map, &result, syntax_error);
     vals[V_FORM] =
         s == SCHEME_ERROR_SYNTAX ? syntax_error->form : scheme_false();
+    vals[V_FILE] =
+        s == SCHEME_ERROR_SYNTAX ? syntax_error->file : scheme_false();
     if (s != SCHEME_OK)
       break;
     vals[V_RESULT] = result;
@@ -307,7 +309,8 @@ static scheme_status report(scheme_instance *instance, scheme_status s,
   }
   case SCHEME_ERROR_SYNTAX:
     syntax_error->form = vals[V_FORM];
-    return scheme__report_syntax_error(gc, port, syntax_error);
+    syntax_error->file = vals[V_FILE];
+    return scheme__report_syntax_error(gc, port, syntax_error, NULL);
   case SCHEME_ERROR_UNCAUGHT: {
     scheme_status r =
         scheme__report_raised(gc, port, scheme_vm_raised(instance->vm), NULL);
@@ -400,9 +403,9 @@ scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
   reset_ports(instance);
   size_t old_bits = bigint_set_max_bits(number_bits(config));
 
-  /* The source, the last result, a faulty form and the report. */
+  /* The source, the last result, a faulty form, its file and the report. */
   scheme_value vals[V_COUNT] = {scheme_false(), scheme_unspecified(),
-                                scheme_false(), scheme_false()};
+                                scheme_false(), scheme_false(), scheme_false()};
   scheme__gc_root root = {vals, V_COUNT, NULL};
   scheme__gc_push_root(gc, &root);
   scheme_read_error read_error;

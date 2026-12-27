@@ -182,6 +182,8 @@ SCHEME__PRIMITIVE(p_read_bytevector_x) {
 }
 
 SCHEME__PRIMITIVE(p_read) {
+  /* The reader puts off collections, so make room first. */
+  scheme__gc_collect_if_due(scheme__vm_gc(vm));
   scheme_value port =
       scheme__port_argument(vm, args, argc, 0, SCHEME__VM_INPUT);
   scheme_read_error error;

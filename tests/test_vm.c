@@ -1,3 +1,4 @@
+#include "builtins.h"
 #include "check.h"
 #include "error_object.h"
 #include "printer.h"
@@ -498,7 +499,7 @@ static void test_dynamic_wind(void) {
        "(if (< count 2) (saved #f) #f)"
        "(reverse trace)",
        "(a-in b-in b-out a-out a-in b-in b-out a-out)");
-  EVAL("(%winders)", "()");
+  CHECK(scheme_is_empty_list(scheme__vm_get(vm, SCHEME__VM_WINDERS)));
   /* Jumping between sibling extents. */
   EVAL("(set! trace '())"
        "(define k2 #f)"
@@ -559,7 +560,8 @@ static void test_exceptions(void) {
        "      (lambda () (raise-continuable 'x)))))",
        "outer");
   /* The handlers are restored after escaping. */
-  EVAL("(catch (lambda () (raise 1))) (%handlers)", "()");
+  EVAL("(catch (lambda () (raise 1))) #t", "#t");
+  CHECK(scheme_is_empty_list(scheme__vm_get(vm, SCHEME__VM_HANDLERS)));
   EVAL("(define seen '())"
        "(with-exception-handler"
        "  (lambda (e) (set! seen (cons e seen)) 'continued)"
@@ -580,7 +582,8 @@ static void test_exceptions(void) {
   EVAL("(dynamic-wind (lambda () #f) (lambda () (raise 'x))"
        "  (lambda () #f))",
        "raised: x");
-  EVAL("(list (%winders) (%handlers))", "(() ())");
+  CHECK(scheme_is_empty_list(scheme__vm_get(vm, SCHEME__VM_WINDERS)));
+  CHECK(scheme_is_empty_list(scheme__vm_get(vm, SCHEME__VM_HANDLERS)));
 }
 
 static void test_values(void) {
@@ -1541,7 +1544,7 @@ static void test_library_files(void) {
   write_file("test_vm_load_read.scm", "(define ok 1)\n)\n");
   EVAL("(guard (e ((read-error? e) (error-object-message e)))"
        " (load \"test_vm_load_read.scm\"))",
-       "\"%compile-next: 2:1: unexpected )\"");
+       "\"unexpected )\"");
 
   const char *files[] = {"test_vm_lib.sld",
                          "test_vm_lib_body.scm",

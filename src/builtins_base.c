@@ -126,8 +126,17 @@ static scheme_status is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
 SCHEME__PRIMITIVE(p_equal) {
   bool equal;
   size_t work = 0;
-  scheme_status s =
-      is_equal(scheme__vm_gc(vm), args[0], args[1], &equal, &work);
+  scheme_gc *gc = scheme__vm_gc(vm);
+  scheme_status s = is_equal(gc, args[0], args[1], &equal, &work);
+  /*
+   * The comparison cannot collect, so it may find too little room above
+   * garbage; once that is gone, it runs again on the arguments, which the
+   * collection updates.
+   */
+  if (s == SCHEME_ERROR_OUT_OF_MEMORY) {
+    scheme_gc_collect(gc);
+    s = is_equal(gc, args[0], args[1], &equal, &work);
+  }
   scheme__vm_work(vm, work);
   *result = scheme_make_boolean(equal);
   return s;

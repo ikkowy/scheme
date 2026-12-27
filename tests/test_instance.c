@@ -399,6 +399,34 @@ static void test_regressions(void) {
                  SCHEME_RESULT_ERROR, "error");
   CHECK_EVAL(a, "(eq? (current-output-port) (current-output-port))",
              SCHEME_RESULT_OK, "#t\n");
+  /* The implementation's own variables, which the compiler trusts. */
+  CHECK_EVAL_HAS(a, "(vector-set! (car %libraries) 1 42)", SCHEME_RESULT_ERROR,
+                 "unbound variable %libraries");
+  CHECK_EVAL_HAS(a, "(%set-handlers! 5)", SCHEME_RESULT_ERROR,
+                 "unbound variable %set-handlers!");
+  CHECK_EVAL_HAS(a, "(eval '%libraries (interaction-environment))",
+                 SCHEME_RESULT_ERROR, "unbound variable %libraries");
+  CHECK_EVAL(a, "(guard (e (#t 'handled)) (raise 1))", SCHEME_RESULT_OK,
+             "handled\n");
+  /* What a compiled program never got to run changes nothing. */
+  CHECK_EVAL_HAS(a, "(eval '(begin (raise 'boom) (define car 1)))",
+                 SCHEME_RESULT_ERROR, "boom");
+  CHECK_EVAL(a, "(car '(1 2))", SCHEME_RESULT_OK, "1\n");
+  CHECK_EVAL_HAS(a,
+                 "(raise 'boom) (define-library (half) (export x)"
+                 " (import (scheme base)) (begin (define x 42)))",
+                 SCHEME_RESULT_ERROR, "boom");
+  CHECK_EVAL_HAS(a,
+                 "(begin (raise 'boom) (define-library (half) (export x)"
+                 " (import (scheme base)) (begin (define x 42))))",
+                 SCHEME_RESULT_ERROR, "boom");
+  CHECK_EVAL_HAS(a, "(import (half))", SCHEME_RESULT_ERROR,
+                 "library not found");
+  CHECK_EVAL(a,
+             "(define-library (half) (export x) (import (scheme base))"
+             " (begin (define x 42)))"
+             "(import (half)) x",
+             SCHEME_RESULT_OK, "42\n");
   /* A datum label too large for a table. */
   CHECK_EVAL_HAS(a, "'#18446744073709551615=(1)", SCHEME_RESULT_ERROR, "label");
   /* Case mappings that change the length in bytes. */
@@ -626,6 +654,20 @@ static void test_trace_files(const char *dir) {
            "  4:7: at top level",
            dir, dir, dir);
   CHECK_EVAL(a, program, SCHEME_RESULT_ERROR, expected);
+  /* Syntax and read errors in files. */
+  static const char *const cases[][2] = {
+      {"(include \"%s/trace/bad.scm\")",
+       "%s/trace/bad.scm:3:1: syntax error: bad conditional: (if)"},
+      {"(load \"%s/trace/bad.scm\")",
+       "%s/trace/bad.scm:3:1: error: bad conditional (if)"},
+      {"(load \"%s/trace/unclosed.scm\")",
+       "%s/trace/unclosed.scm:2:1: error: unexpected end of input"},
+  };
+  for (size_t k = 0; k < sizeof(cases) / sizeof(*cases); k++) {
+    snprintf(program, sizeof(program), cases[k][0], dir);
+    snprintf(expected, sizeof(expected), cases[k][1], dir);
+    CHECK_EVAL(a, program, SCHEME_RESULT_ERROR, expected);
+  }
   scheme_instance_free(a);
 }
 

@@ -113,8 +113,8 @@ static bool step(const session *ss, scheme_status *status, bool *failed) {
     if (s == SCHEME_OK && ss->file == NULL)
       s = scheme__report_result(gc, ss->out, result);
     else if (s == SCHEME_ERROR_SYNTAX &&
-             (s = scheme__report_syntax_error(gc, err, &syntax_error)) ==
-                 SCHEME_OK)
+             (s = scheme__report_syntax_error(gc, err, &syntax_error,
+                                              ss->file)) == SCHEME_OK)
       s = scheme_newline(gc, err);
     else if (s == SCHEME_ERROR_UNCAUGHT &&
              (s = scheme__report_raised(gc, err, scheme_vm_raised(ss->vm),
