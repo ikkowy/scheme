@@ -26,7 +26,7 @@ pipeline {
     timeout(time: 24, unit: 'HOURS')
   }
   parameters {
-    string(name: 'HOURS', defaultValue: '1',
+    string(name: 'HOURS', defaultValue: '4',
            description: 'Hours of fuzzing over all targets')
     string(name: 'WORKERS', defaultValue: '2',
            description: 'Processes per target, each taking up to 1.5 GB')
