@@ -10,9 +10,22 @@
 (define (%call-native proc args k state)
   (%apply-values (lambda vals (apply k state vals)) (apply proc args)))
 
-;; The winders are a list of (before . after) pairs, innermost first.
+;; The winders are a list of (before . after) pairs, innermost first. Only
+;; those of parameterize have the same procedure as before and after.
 
 (define (dynamic-wind before thunk after)
+  (%wind before thunk (if (eq? before after) (lambda () (after)) after)))
+
+;; Restores the parameters of an evaluation that ended early, given its
+;; winders, and runs nothing else of them.
+(define (%abandon-winders winders)
+  (if (pair? winders)
+      (begin
+        (if (eq? (caar winders) (cdar winders))
+            ((cdar winders)))
+        (%abandon-winders (cdr winders)))))
+
+(define (%wind before thunk after)
   (before)
   ((lambda (outer)
      (%set-winders! (cons (cons before after) outer))
@@ -246,7 +259,7 @@
       (let ((outer (map (lambda (p) (p)) params)))
         (for-each (lambda (a v) ((cdr a) v)) access inner)
         (set! inner outer)))
-    (dynamic-wind swap! thunk swap!)))
+    (%wind swap! thunk swap!)))
 
 (define-syntax parameterize
   (syntax-rules ()

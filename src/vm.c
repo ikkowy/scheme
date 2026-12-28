@@ -47,8 +47,10 @@ enum {
   REG_COMMAND_LINE = SCHEME__VM_COMMAND_LINE,
   REG_CLOSURE = SCHEME__VM_REGISTER_COUNT,
   REG_ENV,
-  REG_RAISE,  /* the procedure raise */
-  REG_INVOKE, /* how continuations are called */
+  REG_RAISE,     /* the procedure raise */
+  REG_INVOKE,    /* how continuations are called */
+  REG_ABANDON,   /* how parameters are restored after an evaluation failed */
+  REG_ABANDONED, /* the winders of the evaluation that failed last */
   REG_RAISED,
   REG_TRACE,       /* of the last evaluation that failed, or #f */
   REG_SYNTAX_FILE, /* keeps the file of a syntax error alive */
@@ -1449,6 +1451,7 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
     if (s == SCHEME_ERROR_STEP_LIMIT || s == SCHEME_ERROR_TIMEOUT ||
         s == SCHEME_ERROR_INTERRUPTED)
       note_trace(vm);
+    vm->regs[REG_ABANDONED] = vm->regs[REG_WINDERS];
     vm->regs[REG_WINDERS] = scheme_empty_list();
     vm->regs[REG_HANDLERS] = scheme_empty_list();
   }
@@ -1459,8 +1462,31 @@ static scheme_status execute(scheme_vm *vm, scheme_value proc,
   return s;
 }
 
+/*
+ * Gives the parameters that an evaluation which failed inside parameterize
+ * left set their values from before, as the evaluation could not, within
+ * the limits of the evaluation to come.
+ */
+static void settle(scheme_vm *vm) {
+  scheme_value args, ignored;
+  if (scheme_is_pair(vm->regs[REG_ABANDONED]) &&
+      scheme_is_procedure(vm->regs[REG_ABANDON]) &&
+      scheme_make_pair(vm->gc, vm->regs[REG_ABANDONED], scheme_empty_list(),
+                       &args)) {
+    vm->regs[REG_ABANDONED] = scheme_empty_list();
+    execute(vm, vm->regs[REG_ABANDON], args, &ignored);
+  }
+  /* What failed here, as running out of memory, is tried no more. */
+  vm->regs[REG_ABANDONED] = scheme_empty_list();
+}
+
 scheme_status scheme_vm_apply(scheme_vm *vm, scheme_value procedure,
                               scheme_value args, scheme_value *result) {
+  SCHEME_GC_PROTECT(vm->gc, procedure);
+  SCHEME_GC_PROTECT(vm->gc, args);
+  settle(vm);
+  SCHEME_GC_UNPROTECT(vm->gc, args);
+  SCHEME_GC_UNPROTECT(vm->gc, procedure);
   vm->regs[REG_RESULT] = scheme_false();
   return execute(vm, procedure, args, result);
 }
@@ -1476,6 +1502,11 @@ scheme_status scheme__vm_eval_in(scheme_vm *vm, scheme_value env,
                                  const scheme_source_map *map,
                                  scheme_value *result,
                                  scheme_syntax_error *error) {
+  SCHEME_GC_PROTECT(vm->gc, env);
+  SCHEME_GC_PROTECT(vm->gc, form);
+  settle(vm);
+  SCHEME_GC_UNPROTECT(vm->gc, form);
+  SCHEME_GC_UNPROTECT(vm->gc, env);
   vm->regs[REG_RESULT] = scheme_false();
   vm->regs[REG_RAISED] = scheme_false();
   vm->regs[REG_TRACE] = scheme_false();
@@ -1591,6 +1622,8 @@ static scheme_status load_prelude(scheme_vm *vm) {
     s = lookup(vm, "raise", &vm->regs[REG_RAISE]);
   if (s == SCHEME_OK)
     s = lookup(vm, "%invoke-continuation", &vm->regs[REG_INVOKE]);
+  if (s == SCHEME_OK)
+    s = lookup(vm, "%abandon-winders", &vm->regs[REG_ABANDON]);
   return s;
 }
 

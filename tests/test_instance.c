@@ -811,6 +811,53 @@ static void test_threads(void) {
   }
 }
 
+/*
+ * An evaluation that fails inside parameterize leaves the parameters as
+ * they were before it, without running the after thunks of dynamic-wind.
+ */
+static void test_parameters_after_failure(void) {
+  scheme_config config = {.step_limit = 100000, .memory_limit = 8 << 20};
+  scheme_instance *a = scheme_instance_new(&config);
+  CHECK_EVAL(a,
+             "(define p (make-parameter 1)) (define q (make-parameter 'a))"
+             "(define ran '()) (define n 0) (define (t) (set! n (+ n 1)))",
+             SCHEME_RESULT_OK, "");
+  CHECK_EVAL_HAS(a, "(parameterize ((p 2)) (car '()))", SCHEME_RESULT_ERROR,
+                 "car");
+  CHECK_EVAL(a, "(p)", SCHEME_RESULT_OK, "1\n");
+  CHECK_EVAL_HAS(a,
+                 "(parameterize ((p 2) (q 'b))"
+                 "  (dynamic-wind (lambda () #f)"
+                 "    (lambda () (parameterize ((p 3)) (raise 'x)))"
+                 "    (lambda () (set! ran 'after))))",
+                 SCHEME_RESULT_ERROR, "x");
+  CHECK_EVAL(a, "(list (p) (q) ran)", SCHEME_RESULT_OK, "(1 a ())\n");
+  CHECK_EVAL(a, "(parameterize ((p 4)) (let loop () (loop)))",
+             SCHEME_RESULT_STEP_LIMIT, "step limit reached");
+  CHECK_EVAL(a, "(p)", SCHEME_RESULT_OK, "1\n");
+  CHECK_EVAL(a,
+             "(parameterize ((p 5))"
+             "  (let loop ((l '())) (loop (cons (make-vector 100) l))))",
+             SCHEME_RESULT_OUT_OF_MEMORY, "out of memory");
+  CHECK_EVAL(a, "(p)", SCHEME_RESULT_OK, "1\n");
+  /* The same thunk before and after is not taken for parameterize. */
+  CHECK_EVAL(a, "(dynamic-wind t (lambda () n) t) n", SCHEME_RESULT_OK, "2\n");
+  CHECK_EVAL_HAS(a, "(dynamic-wind t (lambda () (car '())) t)",
+                 SCHEME_RESULT_ERROR, "car");
+  CHECK_EVAL(a, "n", SCHEME_RESULT_OK, "3\n");
+  /* A continuation from such an evaluation sets the parameter again. */
+  CHECK_EVAL_HAS(a,
+                 "(define k #f)"
+                 "(parameterize ((p 6))"
+                 "  (set! ran (call/cc (lambda (c) (set! k c) 'first)))"
+                 "  (if (eq? ran 'first) (car '()) (p)))",
+                 SCHEME_RESULT_ERROR, "car");
+  CHECK_EVAL(a, "(p)", SCHEME_RESULT_OK, "1\n");
+  CHECK_EVAL(a, "(k 'again)", SCHEME_RESULT_OK, "6\n");
+  CHECK_EVAL(a, "(p)", SCHEME_RESULT_OK, "1\n");
+  scheme_instance_free(a);
+}
+
 int main(int argc, char **argv) {
   test_basics();
   test_output();
@@ -829,6 +876,7 @@ int main(int argc, char **argv) {
     test_trace_files(argv[1]);
   test_small_heap();
   test_host_procedures();
+  test_parameters_after_failure();
   test_threads();
   return CHECK_DONE();
 }
