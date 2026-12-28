@@ -439,7 +439,24 @@ static void test_stress(void) {
       "38");
 }
 
+/* (hash-tables) is (srfi 125) and (srfi 128) under another name. */
+static void test_alias(void) {
+  scheme_instance *a =
+      with_tables(NULL, "(import (scheme base) (srfi 125) (srfi 128)"
+                        "        (prefix (hash-tables) h:))");
+  CHECK_EVAL(a,
+             "(define t (h:make-hash-table (h:make-default-comparator)))"
+             "(h:hash-table-set! t 'k 1)"
+             "(list (eq? h:hash-table-ref hash-table-ref)"
+             "      (eq? h:default-hash default-hash) (h:hash-table-ref t 'k)"
+             "      (h:comparator-if<=> 1 2 'less 'same 'more)"
+             "      (< -1 (h:hash-salt) (h:hash-bound)))",
+             SCHEME_RESULT_OK, "(#t #t 1 less #t)\n");
+  scheme_instance_free(a);
+}
+
 int main(void) {
+  test_alias();
   test_comparators();
   scheme_instance *a = with_tables(NULL, HELPERS);
   test_tables(a);

@@ -426,7 +426,19 @@ static void test_stress(void) {
       "#t#(1 ((x . 2)))");
 }
 
+/* (json) is (srfi 180) under another name. */
+static void test_alias(void) {
+  scheme_instance *a = with_json(NULL);
+  CHECK_EVAL(a,
+             "(import (prefix (json) j:))"
+             "(list (eq? j:json-read json-read) (eq? j:json-write json-write)"
+             "      (j:json-read (open-input-string \"[1]\")))",
+             SCHEME_RESULT_OK, "(#t #t #(1))\n");
+  scheme_instance_free(a);
+}
+
 int main(void) {
+  test_alias();
   scheme_instance *a = with_json(NULL);
   test_read(a);
   test_errors(a);

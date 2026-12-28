@@ -252,3 +252,10 @@
                      (put 'object-start)
                      (loop (entry-tokens x (cons 'object-end rest))))
                     (else (put x) (loop rest))))))))))
+
+;; The same under a name that says what it is.
+(define-library (json)
+  (import (srfi 180))
+  (export json-null? json-error? json-error-reason json-nesting-depth-limit
+          json-number-of-character-limit json-generator json-fold json-read
+          json-lines-read json-sequence-read json-accumulator json-write))
