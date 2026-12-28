@@ -19,6 +19,7 @@ bool scheme_make_error_object(scheme_gc *gc, scheme_error_kind kind,
   e->irritants = irritants;
   e->position = position;
   e->file = file;
+  e->tag = scheme_false();
   *out = scheme__value_of(&e->header);
   return true;
 }

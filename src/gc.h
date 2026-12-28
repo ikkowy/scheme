@@ -212,6 +212,12 @@ const char *scheme__gc_library_path(const scheme_gc *gc);
 /** Sets the library path to a copy of path; false if out of memory. */
 bool scheme__gc_set_library_path(scheme_gc *gc, const char *path);
 
+/** Whether v is an object that never moves. */
+bool scheme__gc_is_pinned(scheme_value v);
+
+/** The number of collections so far, each of which may move objects. */
+size_t scheme__gc_collections(const scheme_gc *gc);
+
 size_t scheme_gc_object_count(const scheme_gc *gc);
 size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
 

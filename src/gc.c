@@ -3,6 +3,7 @@
 #include "bytevector.h"
 #include "environment.h"
 #include "error_object.h"
+#include "foreign.h"
 #include "idmap.h"
 #include "number.h"
 #include "port.h"
@@ -124,6 +125,7 @@ struct scheme_gc {
   size_t copied_bytes;
   size_t copied_count;
 
+  size_t collections; /* counts them all */
   size_t stress;
   size_t stress_count;
   size_t stress_collections;
@@ -198,6 +200,10 @@ static size_t object_size(const scheme__object *obj) {
   case SCHEME_TYPE_RECORD:
     return sizeof(scheme__record) +
            ((const scheme__record *)obj)->count * sizeof(scheme_value);
+  case SCHEME_TYPE_FOREIGN: {
+    const scheme__foreign *f = (const scheme__foreign *)obj;
+    return sizeof(*f) + f->count * sizeof(scheme_value) + f->native_size;
+  }
   case SCHEME_TYPE_IDENTIFIER:
     return sizeof(scheme__identifier);
   case SCHEME_TYPE_MACRO:
@@ -211,7 +217,7 @@ static size_t object_size(const scheme__object *obj) {
 /* Movable objects that own buffers, which must be freed with them. */
 static bool owns_buffers(scheme_type type) {
   return type == SCHEME_TYPE_STRING || type == SCHEME_TYPE_BIGNUM ||
-         type == SCHEME_TYPE_CONTINUATION;
+         type == SCHEME_TYPE_CONTINUATION || type == SCHEME_TYPE_FOREIGN;
 }
 
 /* Objects that C code refers to by address for long. */
@@ -241,6 +247,8 @@ static void finalize(scheme__object *obj) {
     scheme__port_finalize((scheme__port *)obj);
   else if (obj->type == SCHEME_TYPE_CONTINUATION)
     free(((scheme__continuation *)obj)->stack);
+  else if (obj->type == SCHEME_TYPE_FOREIGN)
+    scheme__foreign_finalize((scheme__foreign *)obj);
   else if (obj->type == SCHEME_TYPE_ENVIRONMENT) {
     idmap_free(((scheme__environment *)obj)->cells);
     idmap_free(((scheme__environment *)obj)->imported);
@@ -436,7 +444,7 @@ static bool scan_object(scheme_gc *gc, scheme__object *obj) {
   case SCHEME_TYPE_ERROR_OBJECT: {
     scheme__error_object *e = (scheme__error_object *)obj;
     return visit(gc, &e->message) | visit(gc, &e->irritants) |
-           visit(gc, &e->file);
+           visit(gc, &e->file) | visit(gc, &e->tag);
   }
   case SCHEME_TYPE_ENVIRONMENT: {
     /* Its symbols and cells never move, so the maps stay as they are. */
@@ -477,6 +485,12 @@ static bool scan_object(scheme_gc *gc, scheme__object *obj) {
     scheme__record *r = (scheme__record *)obj;
     return visit(gc, &r->type) | visit_all(gc, r->fields, r->count);
   }
+  case SCHEME_TYPE_FOREIGN: {
+    scheme__foreign *f = (scheme__foreign *)obj;
+    return visit_all(gc, f->slots, f->count);
+  }
+  case SCHEME_TYPE_PRIMITIVE:
+    return visit(gc, &((scheme__primitive *)obj)->state);
   case SCHEME_TYPE_IDENTIFIER: {
     scheme__identifier *id = (scheme__identifier *)obj;
     return visit(gc, &id->name) | visit(gc, &id->env) | visit(gc, &id->token);
@@ -493,7 +507,6 @@ static bool scan_object(scheme_gc *gc, scheme__object *obj) {
   case SCHEME_TYPE_BIGNUM:
   case SCHEME_TYPE_FLONUM:
   case SCHEME_TYPE_PORT:
-  case SCHEME_TYPE_PRIMITIVE:
     return false;
   default:
     assert(!"not a heap type");
@@ -716,6 +729,7 @@ static void collect(scheme_gc *gc, bool major) {
   /* A collection is much work within a step. */
   scheme__budget_poll(&gc->budget);
   gc->collecting = true;
+  gc->collections++;
   major = major || gc->remembered_lost;
   assert(major || scheme__gc_check_barriers(gc));
   gc->major = major;
@@ -1173,6 +1187,12 @@ bool scheme__gc_set_library_path(scheme_gc *gc, const char *path) {
   free(gc->library_path);
   gc->library_path = copy;
   return true;
+}
+
+size_t scheme__gc_collections(const scheme_gc *gc) { return gc->collections; }
+
+bool scheme__gc_is_pinned(scheme_value v) {
+  return scheme__is_object(v) && (scheme__object_of(v)->gc & FLAG_PINNED);
 }
 
 size_t scheme_gc_object_count(const scheme_gc *gc) {

@@ -38,6 +38,8 @@ typedef struct {
   size_t max_args;
   int op;     /* the instruction doing it inline, or -1 */
   void *data; /* for fn, which reads it with scheme__vm_primitive_data() */
+  /* A value for fn, unassigned for none; set with scheme__set_state(). */
+  scheme_value state;
 } scheme__primitive;
 
 /* The source position of an instruction that can fail. */
@@ -147,6 +149,13 @@ static inline scheme__box *scheme__box_of(scheme_value v) {
 static inline scheme__values *scheme__values_of(scheme_value v) {
   assert(scheme__is_values(v));
   return (scheme__values *)scheme__object_of(v);
+}
+
+/** Sets the state of a primitive. */
+static inline void scheme__set_state(scheme_gc *gc, scheme_value primitive,
+                                     scheme_value state) {
+  scheme__primitive_of(primitive)->state = state;
+  scheme__gc_write_barrier(gc, scheme__object_of(primitive), state);
 }
 
 /** @return false if memory is exhausted; *out is then unchanged. */

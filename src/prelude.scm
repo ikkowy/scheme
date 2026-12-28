@@ -4,6 +4,12 @@
 (define (call-with-values producer consumer)
   (%apply-values consumer (producer)))
 
+;; Calls proc for a native procedure of a module, which then resumes in k
+;; with state and the values proc returned.
+
+(define (%call-native proc args k state)
+  (%apply-values (lambda vals (apply k state vals)) (apply proc args)))
+
 ;; The winders are a list of (before . after) pairs, innermost first.
 
 (define (dynamic-wind before thunk after)

@@ -19,6 +19,7 @@ bool scheme_make_primitive(scheme_gc *gc, scheme_primitive_fn *fn,
   p->max_args = max_args;
   p->op = -1;
   p->data = NULL;
+  p->state = scheme__unassigned();
   *out = scheme__value_of(&p->header);
   return true;
 }

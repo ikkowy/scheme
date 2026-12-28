@@ -5,11 +5,14 @@
  * calls returned. Each call is an evaluation of its own in an instance
  * with limits, which must end as the API allows and leave the instance
  * usable. The calls run a few times over, and after the first times the
- * instance must hold no more after each time than before. Set
- * SCHEME_FUZZ_SHOW to print the calls and how they ended.
+ * instance must hold no more after each time than before. The procedures
+ * of the sample module of the tests take part, too. Set SCHEME_FUZZ_SHOW
+ * to print the calls and how they ended.
  */
 #include "environment.h"
+#include "module.h"
 #include "procedure.h"
+#include "reader.h"
 #include "scheme.h"
 #include "symbol.h"
 #include "vm.h"
@@ -89,8 +92,11 @@ static const char *const POOL[] = {
 
 enum { POOL_SIZE = sizeof(POOL) / sizeof(*POOL) };
 
+const scheme_module *scheme_module_entry(void);
+
 /* Defines what the calls use, again before each round. */
-static const char SETUP[] = "(define r (make-vector 8 #f))"
+static const char SETUP[] = "(import (sample))"
+                            " (define r (make-vector 8 #f))"
                             " (define (keep! k thunk)"
                             "   (vector-set! r k"
                             "     (guard (e (#t e))"
@@ -108,16 +114,28 @@ static int compare_names(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* Lists the procedures in the environment of a fresh machine. */
+/*
+ * Lists the procedures in the environment of a fresh machine, with those
+ * of the sample module imported.
+ */
 static void list_names(void) {
+  static const char IMPORT[] = "(import (sample))";
   scheme_gc *gc = scheme_gc_new();
-  scheme_value ports[2] = {scheme_false(), scheme_false()};
+  scheme_value ports[3] = {scheme_false(), scheme_false(), scheme_false()};
   SCHEME_GC_PROTECT_ARRAY(gc, ports);
   scheme_vm *vm = NULL;
-  if (scheme_open_input_utf8(gc, (const uint8_t *)"", 0, &ports[0]) !=
-          SCHEME_OK ||
+  scheme__modules *modules = NULL;
+  char *message = NULL;
+  scheme_value result;
+  if (scheme_open_input_utf8(gc, (const uint8_t *)IMPORT, sizeof(IMPORT) - 1,
+                             &ports[0]) != SCHEME_OK ||
       scheme_open_output_string(gc, &ports[1]) != SCHEME_OK ||
-      scheme_vm_new(gc, ports[0], ports[1], ports[1], &vm) != SCHEME_OK)
+      scheme_vm_new(gc, ports[0], ports[1], ports[1], &vm) != SCHEME_OK ||
+      (modules = scheme__modules_new(vm)) == NULL ||
+      scheme__modules_add(modules, scheme_module_entry(), &message) !=
+          SCHEME_OK ||
+      scheme_read(gc, ports[0], NULL, &ports[2], NULL) != SCHEME_OK ||
+      scheme_vm_eval(vm, ports[2], NULL, &result, NULL) != SCHEME_OK)
     abort();
   const idmap *cells = scheme__environment_of(scheme_vm_environment(vm))->cells;
   size_t index = 0;
@@ -137,7 +155,8 @@ static void list_names(void) {
     names[name_count++] = copy;
   }
   qsort(names, name_count, sizeof(*names), compare_names);
-  /* The machine releases its roots first, which came after these. */
+  /* The modules and the machine release their roots first. */
+  scheme__modules_free(modules);
   scheme_vm_free(vm);
   SCHEME_GC_UNPROTECT(gc, ports);
   scheme_gc_free(gc);
@@ -249,6 +268,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   scheme_instance *instance = scheme_instance_new(&config);
   if (instance == NULL)
     return 0;
+  if (scheme_instance_add_module(instance, scheme_module_entry(), NULL) !=
+      SCHEME_RESULT_OK) {
+    scheme_instance_free(instance);
+    return 0;
+  }
   bool clean = evaluate(instance, &out, SETUP);
   size_t held = SIZE_MAX;
   for (int round = 0; round < ROUNDS; round++) {

@@ -248,4 +248,22 @@ bool scheme_call_return_string(scheme_call *call, const char *text, size_t len);
 /** Sets the message of the error raised when the procedure returns false. */
 void scheme_call_fail(scheme_call *call, const char *message);
 
+/** A module, which scheme_module.h describes. */
+struct scheme_module;
+
+/**
+ * Adds a module, whose libraries later evaluations may import, and which
+ * must stay loaded while the instance exists. Its init runs like an
+ * evaluation without the step and time limits. A module that failed may
+ * have left some of its libraries behind; the instance stays usable.
+ *
+ * @param text_out if not NULL, receives a string to release with free(),
+ *        telling why it failed, or NULL on success.
+ * @return SCHEME_RESULT_ERROR if the module was refused or its init
+ *         failed.
+ */
+scheme_result scheme_instance_add_module(scheme_instance *instance,
+                                         const struct scheme_module *module,
+                                         char **text_out);
+
 #endif

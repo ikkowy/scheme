@@ -3,6 +3,7 @@
 #include "bigint.h"
 #include "builtins.h"
 #include "environment.h"
+#include "module.h"
 #include "number.h"
 #include "report.h"
 #include "str.h"
@@ -46,6 +47,7 @@ struct scheme_instance {
   size_t written; /* bytes output in this evaluation */
   bool evaluating;
   host *hosts;
+  scheme__modules *modules; /* NULL until one is added */
 };
 
 struct scheme_call {
@@ -167,6 +169,8 @@ scheme_instance *scheme_instance_new(const scheme_config *config) {
 void scheme_instance_free(scheme_instance *instance) {
   if (instance == NULL)
     return;
+  /* Its roots came after the machine's. */
+  scheme__modules_free(instance->modules);
   scheme_vm_free(instance->vm);
   scheme_gc_free(instance->gc);
   while (instance->hosts != NULL) {
@@ -441,6 +445,62 @@ scheme_result scheme_instance_eval(scheme_instance *instance, const char *text,
   scheme__gc_pop_root(gc, &root);
   bigint_set_max_bits(old_bits);
   instance->evaluating = false;
+  return result_of(s);
+}
+
+scheme_result scheme_instance_add_module(scheme_instance *instance,
+                                         const struct scheme_module *module,
+                                         char **text_out) {
+  if (text_out != NULL)
+    *text_out = NULL;
+  if (instance->evaluating) {
+    if (text_out != NULL)
+      *text_out = copy_text("evaluation already running");
+    return SCHEME_RESULT_ERROR;
+  }
+  if (instance->modules == NULL) {
+    instance->modules = scheme__modules_new(instance->vm);
+    if (instance->modules == NULL) {
+      if (text_out != NULL)
+        *text_out = copy_text(ending_text(SCHEME_ERROR_OUT_OF_MEMORY));
+      return SCHEME_RESULT_OUT_OF_MEMORY;
+    }
+  }
+  instance->evaluating = true;
+  instance->written = 0;
+  scheme_gc *gc = instance->gc;
+  scheme__budget *budget = scheme__gc_budget(gc);
+  scheme__budget_set_fuel(budget, SIZE_MAX);
+  scheme__budget_set_deadline(budget, NULL);
+  scheme__budget_stop(budget, SCHEME_OK);
+  reset_ports(instance);
+  size_t old_bits = bigint_set_max_bits(number_bits(&instance->config));
+  char *message;
+  scheme_status s = scheme__modules_add(instance->modules, module, &message);
+  for (size_t k = 1; k < 3; k++) {
+    scheme_status flushed = scheme_flush_output_port(gc, instance->ports[k]);
+    if (s == SCHEME_OK && flushed != SCHEME_ERROR_CLOSED_PORT)
+      s = flushed;
+  }
+  if (budget->stop == SCHEME_ERROR_OUTPUT_LIMIT)
+    s = SCHEME_ERROR_OUTPUT_LIMIT;
+  scheme__budget_stop(budget, SCHEME_OK);
+  bigint_set_max_bits(old_bits);
+  instance->evaluating = false;
+  if (s == SCHEME_ERROR_UNCAUGHT) {
+    scheme_result r =
+        message != NULL ? SCHEME_RESULT_ERROR : SCHEME_RESULT_OUT_OF_MEMORY;
+    if (message == NULL)
+      message = copy_text(ending_text(SCHEME_ERROR_OUT_OF_MEMORY));
+    if (text_out != NULL)
+      *text_out = message;
+    else
+      free(message);
+    return r;
+  }
+  free(message);
+  if (s != SCHEME_OK && text_out != NULL)
+    *text_out = copy_text(ending_text(s));
   return result_of(s);
 }
 

@@ -44,6 +44,9 @@ static inline scheme_status scheme__budget_step(scheme__budget *b) {
   return SCHEME_OK;
 }
 
+/** Takes count steps, like scheme__budget_step() as often. */
+scheme_status scheme__budget_steps(scheme__budget *b, size_t count);
+
 /** Makes the next step check the limits, without counting more steps. */
 void scheme__budget_poll(scheme__budget *b);
 

@@ -1468,13 +1468,20 @@ scheme_status scheme_vm_apply(scheme_vm *vm, scheme_value procedure,
 scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
                              const scheme_source_map *map, scheme_value *result,
                              scheme_syntax_error *error) {
+  return scheme__vm_eval_in(vm, vm->regs[REG_ENV], form, map, result, error);
+}
+
+scheme_status scheme__vm_eval_in(scheme_vm *vm, scheme_value env,
+                                 scheme_value form,
+                                 const scheme_source_map *map,
+                                 scheme_value *result,
+                                 scheme_syntax_error *error) {
   vm->regs[REG_RESULT] = scheme_false();
   vm->regs[REG_RAISED] = scheme_false();
   vm->regs[REG_TRACE] = scheme_false();
   vm->regs[REG_SYNTAX_FILE] = scheme_false();
   scheme_value thunk;
-  scheme_status s =
-      scheme_compile(vm->gc, vm->regs[REG_ENV], form, map, &thunk, error);
+  scheme_status s = scheme_compile(vm->gc, env, form, map, &thunk, error);
   if (s == SCHEME_ERROR_SYNTAX && error != NULL) {
     vm->regs[REG_RESULT] = error->form;
     vm->regs[REG_SYNTAX_FILE] = error->file;
@@ -1683,6 +1690,10 @@ void *scheme__vm_primitive_data(scheme_vm *vm) {
   return scheme__primitive_of(STACK[vm->call_base])->data;
 }
 
+scheme_value scheme__vm_primitive(const scheme_vm *vm) {
+  return STACK[vm->call_base];
+}
+
 scheme_value scheme__vm_get(const scheme_vm *vm, scheme__vm_register r) {
   return vm->regs[r];
 }
@@ -1776,6 +1787,25 @@ scheme_status scheme__vm_raise(scheme_vm *vm, scheme_value obj) {
   if (!scheme_make_pair(vm->gc, obj, scheme_empty_list(), &list))
     return SCHEME_ERROR_OUT_OF_MEMORY;
   return scheme__vm_tail_call(vm, vm->regs[REG_RAISE], 0, 0, list);
+}
+
+scheme_status scheme__vm_raise_error(scheme_vm *vm, scheme_value tag,
+                                     const uint8_t *message, size_t len,
+                                     scheme_value irritants) {
+  scheme_value file, text = scheme_false(), obj;
+  scheme_lexer_position p = current_position(vm, &file);
+  SCHEME_GC_PROTECT(vm->gc, tag);
+  SCHEME_GC_PROTECT(vm->gc, irritants);
+  bool ok = scheme_make_string_utf8(vm->gc, message, len, &text) &&
+            scheme_make_error_object(vm->gc, SCHEME_ERROR_KIND_GENERAL, text,
+                                     irritants, p, file, &obj);
+  SCHEME_GC_UNPROTECT(vm->gc, irritants);
+  SCHEME_GC_UNPROTECT(vm->gc, tag);
+  if (!ok)
+    return SCHEME_ERROR_OUT_OF_MEMORY;
+  scheme__error_object_of(obj)->tag = tag;
+  scheme__gc_write_barrier(vm->gc, scheme__object_of(obj), tag);
+  return scheme__vm_raise(vm, obj);
 }
 
 void scheme__vm_uncaught(scheme_vm *vm, scheme_value *obj) {

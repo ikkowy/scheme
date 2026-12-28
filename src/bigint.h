@@ -56,6 +56,13 @@ int bigint_compare(const bigint *a, const bigint *b);
 
 bool bigint_is_even(const bigint *a);
 
+/**
+ * Word k of the magnitude, the least significant first, for hashing.
+ *
+ * @return false past the last word.
+ */
+bool bigint_word(const bigint *a, size_t k, uint64_t *out);
+
 /** Number of bits in the magnitude; 0 for zero. */
 size_t bigint_bit_length(const bigint *a);
 

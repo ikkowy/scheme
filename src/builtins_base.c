@@ -58,8 +58,8 @@ static bool is_equal_bytevector(scheme_value a, scheme_value b) {
  * vectors met again are assumed equal, which holds if no difference turns
  * up anywhere else.
  */
-static scheme_status is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
-                              bool *out, size_t *work) {
+scheme_status scheme__is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
+                               bool *out, size_t *work) {
   idmap *parents = idmap_new_counted(scheme__gc_counter(gc));
   scheme_value *stack = NULL;
   size_t depth = 0, cap = 0;
@@ -127,7 +127,7 @@ SCHEME__PRIMITIVE(p_equal) {
   bool equal;
   size_t work = 0;
   scheme_gc *gc = scheme__vm_gc(vm);
-  scheme_status s = is_equal(gc, args[0], args[1], &equal, &work);
+  scheme_status s = scheme__is_equal(gc, args[0], args[1], &equal, &work);
   /*
    * The comparison cannot collect, so it may find too little room above
    * garbage; once that is gone, it runs again on the arguments, which the
@@ -135,7 +135,7 @@ SCHEME__PRIMITIVE(p_equal) {
    */
   if (s == SCHEME_ERROR_OUT_OF_MEMORY) {
     scheme_gc_collect(gc);
-    s = is_equal(gc, args[0], args[1], &equal, &work);
+    s = scheme__is_equal(gc, args[0], args[1], &equal, &work);
   }
   scheme__vm_work(vm, work);
   *result = scheme_make_boolean(equal);

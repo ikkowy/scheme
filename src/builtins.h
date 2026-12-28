@@ -74,6 +74,9 @@ static inline void scheme__vm_work(scheme_vm *vm, size_t amount) {
 /** The data of the running primitive. */
 void *scheme__vm_primitive_data(scheme_vm *vm);
 
+/** The running primitive. */
+scheme_value scheme__vm_primitive(const scheme_vm *vm);
+
 scheme_value scheme__vm_get(const scheme_vm *vm, scheme__vm_register r);
 
 void scheme__vm_set(scheme_vm *vm, scheme__vm_register r, scheme_value v);
@@ -105,6 +108,14 @@ scheme_status scheme__vm_resume(scheme_vm *vm, scheme_value k,
 
 /** Makes the running primitive raise obj, which cannot be continued. */
 scheme_status scheme__vm_raise(scheme_vm *vm, scheme_value obj);
+
+/**
+ * Makes the running primitive raise an error object with len bytes of
+ * UTF-8 as its message, a list of irritants and tag, or #f.
+ */
+scheme_status scheme__vm_raise_error(scheme_vm *vm, scheme_value tag,
+                                     const uint8_t *message, size_t len,
+                                     scheme_value irritants);
 
 /** Ends the evaluation because no handler took obj. */
 void scheme__vm_stop(scheme_vm *vm, scheme_value obj);
@@ -168,5 +179,13 @@ bool scheme__list_from(scheme_gc *gc, const scheme_value *values, size_t count,
 
 /** Corresponds to eqv? in Scheme. */
 bool scheme__is_eqv(scheme_value a, scheme_value b);
+
+/**
+ * Corresponds to equal? in Scheme, adding to *work how much it did. It
+ * never collects, so it may fail for lack of memory that a collection
+ * would free.
+ */
+scheme_status scheme__is_equal(scheme_gc *gc, scheme_value a, scheme_value b,
+                               bool *out, size_t *work);
 
 #endif

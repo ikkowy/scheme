@@ -99,6 +99,13 @@ int bigint_sign(const bigint *a) {
   return mp_isneg(&a->n) ? -1 : 1;
 }
 
+bool bigint_word(const bigint *a, size_t k, uint64_t *out) {
+  if (k >= (size_t)a->n.used)
+    return false;
+  *out = (uint64_t)a->n.dp[k];
+  return true;
+}
+
 int bigint_compare(const bigint *a, const bigint *b) {
   switch (mp_cmp(&a->n, &b->n)) {
   case MP_LT:

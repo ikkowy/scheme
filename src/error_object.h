@@ -23,6 +23,7 @@ typedef struct {
   scheme_value irritants;         /* a list */
   scheme_lexer_position position; /* where it was raised; line 0 if unknown */
   scheme_value file;              /* the name of its file, a symbol, or #f */
+  scheme_value tag;               /* a kind that a module chose, or #f */
 } scheme__error_object;
 
 static inline bool scheme_is_error_object(scheme_value v) {
@@ -43,6 +44,10 @@ bool scheme_make_error_object(scheme_gc *gc, scheme_error_kind kind,
 
 static inline scheme_error_kind scheme_error_object_kind(scheme_value v) {
   return (scheme_error_kind)scheme__error_object_of(v)->kind;
+}
+
+static inline scheme_value scheme_error_object_tag(scheme_value v) {
+  return scheme__error_object_of(v)->tag;
 }
 
 static inline scheme_value scheme_error_object_message(scheme_value v) {

@@ -659,7 +659,8 @@ static scheme_status match(const rules_context *rc, scheme_value pattern,
     match_task t = st.items[--st.depth];
     s = match_step(rc, &st, &values, t, &matched);
   }
-  *bindings = matched ? values.root.values[0] : scheme_false();
+  *bindings =
+      s == SCHEME_OK && matched ? values.root.values[0] : scheme_false();
   if (s == SCHEME_OK && matched && !scheme__rooted_push(rc->e->keep, *bindings))
     s = SCHEME_ERROR_OUT_OF_MEMORY;
   scheme__gc_temp_free(st.items);

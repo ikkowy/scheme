@@ -40,6 +40,26 @@ scheme_status scheme__budget_check(scheme__budget *b) {
   return SCHEME_OK;
 }
 
+scheme_status scheme__budget_steps(scheme__budget *b, size_t count) {
+  /* Without a limit on steps, one check stands for them all. */
+  if (b->fuel == SIZE_MAX && count > b->ticks) {
+    b->ticks = 0;
+    return scheme__budget_check(b);
+  }
+  while (count > 0) {
+    if (b->ticks == 0) {
+      scheme_status s = scheme__budget_check(b);
+      if (s != SCHEME_OK)
+        return s;
+      count--;
+    }
+    size_t n = count < b->ticks ? count : b->ticks;
+    b->ticks -= n;
+    count -= n;
+  }
+  return SCHEME_OK;
+}
+
 void scheme__budget_poll(scheme__budget *b) {
   /* The steps not taken yet go back, so that the count stays exact. */
   if (b->fuel != SIZE_MAX)

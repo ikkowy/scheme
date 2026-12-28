@@ -1,9 +1,14 @@
-/* The interpreter: runs a program file, or reads, evaluates and prints. */
+/*
+ * The interpreter: runs a program file, or reads, evaluates and prints,
+ * with the modules of shared objects added first.
+ */
 
 #include "lineedit.h"
+#include "module.h"
 #include "report.h"
 #include "vm.h"
 
+#include <dlfcn.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,12 +150,43 @@ static scheme_status make_ports(scheme_gc *gc, console *con,
 }
 
 /*
- * Runs the program in file, or the REPL at the console if it is NULL. The
- * command line starts with the program's name. The console must outlive
- * the collector, which closes the ports.
+ * Adds the modules of the shared objects at paths, which stay loaded until
+ * the process ends.
+ */
+static bool add_modules(scheme__modules *m, char **paths, int count) {
+  for (int k = 0; k < count; k++) {
+    void *library = dlopen(paths[k], RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) {
+      fprintf(stderr, "cannot load module: %s\n", dlerror());
+      return false;
+    }
+    /* POSIX lets the address of an object stand for that of a function. */
+    union {
+      void *object;
+      scheme_module_entry_fn *fn;
+    } entry = {dlsym(library, SCHEME_MODULE_ENTRY)};
+    if (entry.object == NULL) {
+      fprintf(stderr, "not a module: \"%s\"\n", paths[k]);
+      return false;
+    }
+    char *message;
+    scheme_status s = scheme__modules_add(m, entry.fn(), &message);
+    if (s != SCHEME_OK) {
+      fprintf(stderr, "%s\n", message != NULL ? message : "out of memory");
+      free(message);
+      return false;
+    }
+  }
+  return true;
+}
+
+/*
+ * Runs the program in file, or the REPL at the console if it is NULL, with
+ * the modules at module_paths. The command line starts with the program's
+ * name. The console must outlive the collector, which closes the ports.
  */
 static int run(scheme_gc *gc, console *con, const char *file, int argc,
-               char **argv) {
+               char **argv, char **module_paths, int module_count) {
   scheme_value ports[4] = {scheme_false(), scheme_false(), scheme_false(),
                            scheme_false()};
   SCHEME_GC_PROTECT_ARRAY(gc, ports);
@@ -160,15 +196,27 @@ static int run(scheme_gc *gc, console *con, const char *file, int argc,
     s = scheme_vm_new(gc, ports[0], ports[1], ports[2], &vm);
   if (s == SCHEME_OK)
     s = scheme_vm_set_command_line(vm, argc, argv);
+  scheme__modules *modules = NULL;
+  if (s == SCHEME_OK && module_count > 0) {
+    modules = scheme__modules_new(vm);
+    if (modules == NULL)
+      s = SCHEME_ERROR_OUT_OF_MEMORY;
+  }
   if (s != SCHEME_OK) {
     fputs("cannot start the interpreter\n", stderr);
+    scheme__modules_free(modules);
     scheme_vm_free(vm);
     SCHEME_GC_UNPROTECT(gc, ports);
     return EXIT_FAILURE;
   }
-  if (file != NULL &&
+  bool ready = add_modules(modules, module_paths, module_count);
+  if (ready && file != NULL &&
       scheme_open_file(gc, file, SCHEME_PORT_INPUT, &ports[3]) != SCHEME_OK) {
     fprintf(stderr, "cannot open file \"%s\"\n", file);
+    ready = false;
+  }
+  if (!ready) {
+    scheme__modules_free(modules);
     scheme_vm_free(vm);
     SCHEME_GC_UNPROTECT(gc, ports);
     return EXIT_FAILURE;
@@ -212,6 +260,7 @@ static int run(scheme_gc *gc, console *con, const char *file, int argc,
   if (file == NULL && s == SCHEME_OK &&
       scheme_newline(gc, ports[1]) == SCHEME_OK)
     scheme_flush_output_port(gc, ports[1]);
+  scheme__modules_free(modules);
   scheme_vm_free(vm);
   SCHEME_GC_UNPROTECT(gc, ports);
   return result;
@@ -227,10 +276,22 @@ int main(int argc, char **argv) {
     fputs("out of memory\n", stderr);
     return EXIT_FAILURE;
   }
-  /* scheme file arg ... runs a program; scheme alone starts the REPL. */
+  /*
+   * scheme file arg ... runs a program; scheme alone starts the REPL.
+   * Each --module path before adds the module of a shared object.
+   */
+  int first = 1;
+  while (first + 1 < argc && strcmp(argv[first], "--module") == 0)
+    first += 2;
+  char **modules = argv + 1;
+  int module_count = (first - 1) / 2;
+  for (int k = 0; k < module_count; k++)
+    modules[k] = argv[2 + 2 * k];
   console con = {NULL, 0, 0, false};
-  int result = argc > 1 ? run(gc, &con, argv[1], argc - 1, argv + 1)
-                        : run(gc, &con, NULL, argc > 0 ? 1 : 0, argv);
+  int result = argc > first ? run(gc, &con, argv[first], argc - first,
+                                  argv + first, modules, module_count)
+                            : run(gc, &con, NULL, argc > 0 ? 1 : 0, argv,
+                                  modules, module_count);
   scheme_gc_free(gc);
   return result;
 }

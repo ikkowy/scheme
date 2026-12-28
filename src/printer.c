@@ -1,6 +1,7 @@
 #include "printer.h"
 
 #include "bytevector.h"
+#include "foreign.h"
 #include "idmap.h"
 #include "number_text.h"
 #include "port.h"
@@ -283,6 +284,13 @@ static void write_atom(output *o, scheme_value v, bool display) {
     }
     emit_string(o, "#<");
     emit(o, (const char *)name, len);
+    emit_string(o, ">");
+    break;
+  }
+  case SCHEME_TYPE_FOREIGN: {
+    const char *name = scheme__foreign_of(v)->type->name;
+    emit_string(o, "#<");
+    emit(o, name, strlen(name));
     emit_string(o, ">");
     break;
   }

@@ -34,6 +34,22 @@ scheme_instance_free(instance);
 For untrusted programs, a process of its own with restricted system calls,
 such as seccomp, adds a second line of defense.
 
+## Modules
+
+`include/scheme_module.h` describes modules: libraries written in C that
+link against nothing of the interpreter and reach it only through a table of
+functions, holding Scheme values through handles. A host adds a module with
+`scheme_instance_add_module`, after which programs may import its libraries;
+the interpreter adds the modules of shared objects given before the program:
+
+```sh
+./build/scheme --module ./build/scheme_sample.so program.scm
+```
+
+What a module allocates counts toward the limits of its instance, and it
+calls Scheme procedures without nesting in C. `tests/module_sample.c` is an
+example.
+
 ## Testing
 
 ```sh

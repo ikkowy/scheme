@@ -127,6 +127,8 @@ typedef enum {
   SCHEME_TYPE_ENVIRONMENT,
   SCHEME_TYPE_RECORD_TYPE,
   SCHEME_TYPE_RECORD,
+  /* An object of a type that a module defined. */
+  SCHEME_TYPE_FOREIGN,
   /* Internal objects of the compiler and the virtual machine. */
   SCHEME_TYPE_CODE,
   SCHEME_TYPE_BOX,

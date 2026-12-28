@@ -45,6 +45,13 @@ scheme_status scheme_vm_eval(scheme_vm *vm, scheme_value form,
                              const scheme_source_map *map, scheme_value *result,
                              scheme_syntax_error *error);
 
+/** Like scheme_vm_eval(), in another environment. */
+scheme_status scheme__vm_eval_in(scheme_vm *vm, scheme_value env,
+                                 scheme_value form,
+                                 const scheme_source_map *map,
+                                 scheme_value *result,
+                                 scheme_syntax_error *error);
+
 /** Calls a procedure with a list of arguments, like scheme_vm_eval(). */
 scheme_status scheme_vm_apply(scheme_vm *vm, scheme_value procedure,
                               scheme_value args, scheme_value *result);

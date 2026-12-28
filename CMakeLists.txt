@@ -66,6 +66,7 @@ add_library(scheme_core STATIC
     src/gc.c
     src/idmap.c
     src/lexer.c
+    src/module.c
     src/number.c
     src/number_text.c
     src/port.c
@@ -87,7 +88,12 @@ target_include_directories(scheme_core PUBLIC include src)
 target_link_libraries(scheme_core PRIVATE m tommath unistring)
 
 add_executable(scheme src/main.c src/lineedit_libedit.c)
-target_link_libraries(scheme PRIVATE scheme_core edit)
+target_link_libraries(scheme PRIVATE scheme_core edit ${CMAKE_DL_LIBS})
+
+# A module for the tests, built apart from the interpreter as modules are.
+add_library(scheme_sample MODULE tests/module_sample.c)
+target_include_directories(scheme_sample PRIVATE include)
+set_target_properties(scheme_sample PROPERTIES PREFIX "")
 
 enable_testing()
 add_executable(test_unicode tests/test_unicode.c)
@@ -170,6 +176,15 @@ set_tests_properties(program PROPERTIES
 add_test(NAME program_error
     COMMAND scheme ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/error.scm)
 set_tests_properties(program_error PROPERTIES WILL_FAIL TRUE)
+add_test(NAME program_module
+    COMMAND scheme --module $<TARGET_FILE:scheme_sample>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/module.scm)
+set_tests_properties(program_module PROPERTIES
+    PASS_REGULAR_EXPRESSION "^\\(2 4 6\\)\n$")
+
+add_executable(test_module tests/test_module.c tests/module_sample.c)
+target_link_libraries(test_module PRIVATE scheme_core)
+add_test(NAME module COMMAND test_module)
 
 if(SCHEME_FUZZ)
     foreach(target lexer reader number eval api)
@@ -177,6 +192,7 @@ if(SCHEME_FUZZ)
         target_link_libraries(fuzz_${target} PRIVATE scheme_core)
         target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
     endforeach()
+    target_sources(fuzz_api PRIVATE tests/module_sample.c)
 endif()
 
 find_package(Threads REQUIRED)
