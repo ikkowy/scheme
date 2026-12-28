@@ -1,16 +1,16 @@
 /*
  * JSON as SRFI 180 describes it: the natives that read tokens and write
- * strings, which srfi-180.scm builds the library (srfi 180) on.
+ * strings, which json.scm builds the library (srfi 180) on.
  */
-#include "srfi-180.h"
+#include "json.h"
 
 #include "scheme_module.h"
 
 #include <stdio.h>
 #include <string.h>
 
-extern const unsigned char srfi_180_source[];
-extern const size_t srfi_180_source_size;
+extern const unsigned char json_source[];
+extern const size_t json_source_size;
 
 static const scheme_module_api *api;
 
@@ -734,15 +734,15 @@ static scheme_native_result init(scheme_context *cx,
       return SCHEME_NATIVE_STOP;
     api->release(cx, mark);
   }
-  if (!api->evaluate(cx, (const char *)srfi_180_source, srfi_180_source_size))
+  if (!api->evaluate(cx, (const char *)json_source, json_source_size))
     return SCHEME_NATIVE_STOP;
   return SCHEME_NATIVE_RETURN;
 }
 
 static const scheme_module MODULE = {SCHEME_MODULE_MAJOR, SCHEME_MODULE_MINOR,
-                                     "srfi-180", init};
+                                     "json", init};
 
-const scheme_module *scheme_srfi_180(void) { return &MODULE; }
+const scheme_module *scheme_json(void) { return &MODULE; }
 
 #ifdef SCHEME_MODULE_SHARED
 const scheme_module *scheme_module_entry(void) { return &MODULE; }

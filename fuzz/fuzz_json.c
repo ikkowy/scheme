@@ -7,8 +7,8 @@
  * Input that is not UTF-8 is read as Latin-1. Set SCHEME_FUZZ_SHOW to print
  * the text and how the checks ended.
  */
+#include "json.h"
 #include "scheme.h"
-#include "srfi-180.h"
 #include "unicode.h"
 
 #include <stdio.h>
@@ -79,8 +79,7 @@ static scheme_instance *make_instance(void) {
   char *out;
   if (instance == NULL)
     fail("new instance", SCHEME_RESULT_OUT_OF_MEMORY, NULL);
-  scheme_result r =
-      scheme_instance_add_module(instance, scheme_srfi_180(), &out);
+  scheme_result r = scheme_instance_add_module(instance, scheme_json(), &out);
   if (r != SCHEME_RESULT_OK)
     fail("adding the module", r, out);
   if (!scheme_instance_define(instance, "input", 0, 0, input, NULL))

@@ -1,9 +1,9 @@
 #include "check.h"
+#include "json.h"
 #include "module.h"
 #include "port.h"
 #include "reader.h"
 #include "scheme.h"
-#include "srfi-180.h"
 #include "str.h"
 
 #include <stdlib.h>
@@ -60,7 +60,7 @@ static scheme_instance *with_json(const scheme_config *config) {
   scheme_instance *instance = scheme_instance_new(config);
   CHECK(instance != NULL);
   char *why;
-  CHECK_EQ_INT(scheme_instance_add_module(instance, scheme_srfi_180(), &why),
+  CHECK_EQ_INT(scheme_instance_add_module(instance, scheme_json(), &why),
                SCHEME_RESULT_OK);
   if (why != NULL)
     fprintf(stderr, "  got: %s\n", why);
@@ -383,7 +383,7 @@ static void check_stressed(const char *program, const char *expected) {
   scheme__modules *m = scheme__modules_new(vm);
   CHECK(m != NULL);
   char *message;
-  CHECK(scheme__modules_add(m, scheme_srfi_180(), &message) == SCHEME_OK);
+  CHECK(scheme__modules_add(m, scheme_json(), &message) == SCHEME_OK);
   free(message);
   scheme__gc_set_stress(gc, 1);
   scheme_status s = SCHEME_OK;

@@ -118,9 +118,9 @@ function(scheme_module name)
 endfunction()
 
 # JSON as SRFI 180 describes it.
-scheme_module(srfi-180)
+scheme_module(json)
 # Hash tables as SRFI 125 and SRFI 69 describe them, on SRFI 128.
-scheme_module(srfi-125)
+scheme_module(hash-tables)
 
 add_library(scheme_sample MODULE tests/module_sample.c)
 target_include_directories(scheme_sample PRIVATE include)
@@ -216,21 +216,21 @@ set_tests_properties(program_module PROPERTIES
 add_executable(test_module tests/test_module.c tests/module_sample.c)
 target_link_libraries(test_module PRIVATE scheme_core)
 add_test(NAME module COMMAND test_module)
-add_executable(test_srfi_180 tests/test_srfi_180.c)
-target_link_libraries(test_srfi_180 PRIVATE scheme_core scheme_srfi_180)
-add_test(NAME srfi_180 COMMAND test_srfi_180)
-add_test(NAME program_srfi_180
-    COMMAND scheme --module $<TARGET_FILE:srfi-180>
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/srfi-180.scm)
-add_executable(test_srfi_125 tests/test_srfi_125.c)
-target_link_libraries(test_srfi_125 PRIVATE scheme_core scheme_srfi_125)
-add_test(NAME srfi_125 COMMAND test_srfi_125)
-add_test(NAME program_srfi_125
-    COMMAND scheme --module $<TARGET_FILE:srfi-125>
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/srfi-125.scm)
-set_tests_properties(program_srfi_125 PROPERTIES
+add_executable(test_json tests/test_json.c)
+target_link_libraries(test_json PRIVATE scheme_core scheme_json)
+add_test(NAME json COMMAND test_json)
+add_test(NAME program_json
+    COMMAND scheme --module $<TARGET_FILE:json>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/json.scm)
+add_executable(test_hash_tables tests/test_hash_tables.c)
+target_link_libraries(test_hash_tables PRIVATE scheme_core scheme_hash_tables)
+add_test(NAME hash_tables COMMAND test_hash_tables)
+add_test(NAME program_hash_tables
+    COMMAND scheme --module $<TARGET_FILE:hash-tables>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/hash-tables.scm)
+set_tests_properties(program_hash_tables PROPERTIES
     PASS_REGULAR_EXPRESSION "^\\(1 2 3\\)\nok\n$")
-set_tests_properties(program_srfi_180 PROPERTIES
+set_tests_properties(program_json PROPERTIES
     PASS_REGULAR_EXPRESSION "^\\[1,{\"a\":null}\\]\nok\n$")
 
 if(SCHEME_FUZZ)
@@ -240,8 +240,8 @@ if(SCHEME_FUZZ)
         target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
     endforeach()
     target_sources(fuzz_api PRIVATE tests/module_sample.c)
-    target_link_libraries(fuzz_json PRIVATE scheme_srfi_180)
-    target_link_libraries(fuzz_hash PRIVATE scheme_srfi_125)
+    target_link_libraries(fuzz_json PRIVATE scheme_json)
+    target_link_libraries(fuzz_hash PRIVATE scheme_hash_tables)
 endif()
 
 find_package(Threads REQUIRED)

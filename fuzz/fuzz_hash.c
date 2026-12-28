@@ -6,8 +6,8 @@
  * vectors for eq? and eqv?, and garbage made between operations has the
  * collector move them. Set SCHEME_FUZZ_SHOW to print how the run ended.
  */
+#include "hash-tables.h"
 #include "scheme.h"
-#include "srfi-125.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,7 +134,7 @@ static scheme_instance *make_instance(void) {
   if (instance == NULL)
     fail("new instance", SCHEME_RESULT_OUT_OF_MEMORY, NULL);
   scheme_result r =
-      scheme_instance_add_module(instance, scheme_srfi_125(), &out);
+      scheme_instance_add_module(instance, scheme_hash_tables(), &out);
   if (r != SCHEME_RESULT_OK)
     fail("adding the module", r, out);
   if (!scheme_instance_define(instance, "input", 0, 0, input, NULL))

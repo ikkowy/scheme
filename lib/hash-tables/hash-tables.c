@@ -1,14 +1,14 @@
 /*
  * Hash tables as SRFI 125 and SRFI 69 describe them, on comparators as
- * SRFI 128 does: the natives that hash, which srfi-125.scm builds the
+ * SRFI 128 does: the natives that hash, which hash-tables.scm builds the
  * libraries on.
  */
-#include "srfi-125.h"
+#include "hash-tables.h"
 
 #include "scheme_module.h"
 
-extern const unsigned char srfi_125_source[];
-extern const size_t srfi_125_source_size;
+extern const unsigned char hash_tables_source[];
+extern const size_t hash_tables_source_size;
 
 static const scheme_module_api *api;
 
@@ -82,15 +82,16 @@ static scheme_native_result init(scheme_context *cx,
       return SCHEME_NATIVE_STOP;
     api->release(cx, mark);
   }
-  if (!api->evaluate(cx, (const char *)srfi_125_source, srfi_125_source_size))
+  if (!api->evaluate(cx, (const char *)hash_tables_source,
+                     hash_tables_source_size))
     return SCHEME_NATIVE_STOP;
   return SCHEME_NATIVE_RETURN;
 }
 
 static const scheme_module MODULE = {SCHEME_MODULE_MAJOR, SCHEME_MODULE_MINOR,
-                                     "srfi-125", init};
+                                     "hash-tables", init};
 
-const scheme_module *scheme_srfi_125(void) { return &MODULE; }
+const scheme_module *scheme_hash_tables(void) { return &MODULE; }
 
 #ifdef SCHEME_MODULE_SHARED
 const scheme_module *scheme_module_entry(void) { return &MODULE; }

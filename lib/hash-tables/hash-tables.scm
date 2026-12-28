@@ -1,5 +1,5 @@
 ;; Comparators as SRFI 128 describes them, hash tables as SRFI 125 does,
-;; and SRFI 69 on them, on the natives of srfi-125.c, which hash. Nothing
+;; and SRFI 69 on them, on the natives of hash-tables.c, which hash. Nothing
 ;; here recurses on the depth of a value.
 
 (define-library (srfi 128)

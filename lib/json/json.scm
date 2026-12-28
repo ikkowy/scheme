@@ -1,4 +1,4 @@
-;; JSON as SRFI 180 describes it, on the natives of srfi-180.c, which read
+;; JSON as SRFI 180 describes it, on the natives of json.c, which read
 ;; tokens and write strings. Nothing here recurses on the depth of a value.
 
 (define-library (srfi 180)

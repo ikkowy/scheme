@@ -50,22 +50,24 @@ What a module allocates counts toward the limits of its instance, and it
 calls Scheme procedures without nesting in C. `tests/module_sample.c` is an
 example.
 
-`lib/srfi-180/` holds JSON as SRFI 180 describes it, the library
-`(srfi 180)`: the static library `scheme_srfi_180` for hosts, whose module
-`scheme_srfi_180()` returns, and `srfi-180.so` for the interpreter. It
-reads JSON without recursion, within the instance's limits on memory and
-steps and its own limits on nesting and characters. Numbers with a fraction
-or exponent read as inexact, others as exact; a number may have up to 4096
-characters.
+Modules are named after what they hold; the libraries in them keep the
+names of their SRFIs, which portable programs import.
 
-`lib/srfi-125/` holds hash tables as SRFI 125 and SRFI 69 describe them and
-comparators as SRFI 128 does, the libraries `(srfi 125)`, `(srfi 69)` and
-`(srfi 128)`: the static library `scheme_srfi_125`, whose module
-`scheme_srfi_125()` returns, and `srfi-125.so`. Tables of `eq?` and `eqv?`
-hash by identity and find keys again that the collector moved. Weak tables
-are ordinary ones; `hash-table` and `hash-table-copy` without a true second
-argument make immutable tables. SRFI 69 calls hash functions with one
-argument, as SRFI 125 does.
+`lib/json/` holds JSON as SRFI 180 describes it, the library `(srfi 180)`:
+the static library `scheme_json` for hosts, whose module `scheme_json()`
+returns, and `json.so` for the interpreter. It reads JSON without
+recursion, within the instance's limits on memory and steps and its own
+limits on nesting and characters. Numbers with a fraction or exponent read
+as inexact, others as exact; a number may have up to 4096 characters.
+
+`lib/hash-tables/` holds hash tables as SRFI 125 and SRFI 69 describe them
+and comparators as SRFI 128 does, the libraries `(srfi 125)`, `(srfi 69)`
+and `(srfi 128)`: the static library `scheme_hash_tables`, whose module
+`scheme_hash_tables()` returns, and `hash-tables.so`. Tables of `eq?` and
+`eqv?` hash by identity and find keys again that the collector moved. Weak
+tables are ordinary ones; `hash-table` and `hash-table-copy` without a true
+second argument make immutable tables. SRFI 69 calls hash functions with
+one argument, as SRFI 125 does.
 
 ## Testing
 
