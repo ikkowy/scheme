@@ -1,7 +1,8 @@
 /*
  * Turns the input into a well-formed program, runs it once as it is and once
  * compiled without optimization and with a collection after every few
- * allocations, and checks that both runs print the same. For one program in
+ * allocations, and checks that both runs, if neither ran out of memory,
+ * print the same. For one program in
  * a few, an instance with limits from the input then runs it form by form,
  * as a host would, a few times over, and the instance must stay usable, keep
  * to its output limit and, after the first times, hold no more after each
@@ -37,6 +38,11 @@ enum {
   STACK_SLOTS = 1 << 23,
   STRESS_EVERY = 3,
   STRESS_NURSERY = 1 << 14,
+  /*
+   * The memory of the runs compared, ample for the programs made, while one
+   * that doubles a string in a loop runs out of it instead of taking long.
+   */
+  RUN_MEMORY = 4 << 20,
   /* The sandbox's memory limit: what the standard library needs and some. */
   SANDBOX_MEMORY = 256 << 10,
   SANDBOX_MEMORY_STEP = 16 << 10,
@@ -755,6 +761,7 @@ static char *run(const char *text, size_t len, bool checked, size_t *out_len) {
     goto done;
   scheme__vm_set_fuel(vm, FUEL);
   scheme__vm_set_stack_limit(vm, STACK_SLOTS);
+  scheme__gc_set_limit(gc, RUN_MEMORY);
   if (checked) {
     /* Small spaces keep the many collections cheap. */
     scheme__gc_set_nursery_size(gc, STRESS_NURSERY);
