@@ -6,8 +6,8 @@
 // the build, running out of memory or time makes it unstable.
 
 // Shares of the time, in percent.
-def TARGETS = [['eval', 35], ['api', 25], ['reader', 12], ['json', 12],
-               ['lexer', 8], ['number', 8]]
+def TARGETS = [['eval', 32], ['api', 22], ['reader', 11], ['json', 11],
+               ['hash', 10], ['lexer', 7], ['number', 7]]
 
 pipeline {
   agent {

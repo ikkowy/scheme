@@ -58,6 +58,15 @@ steps and its own limits on nesting and characters. Numbers with a fraction
 or exponent read as inexact, others as exact; a number may have up to 4096
 characters.
 
+`lib/srfi-125/` holds hash tables as SRFI 125 and SRFI 69 describe them and
+comparators as SRFI 128 does, the libraries `(srfi 125)`, `(srfi 69)` and
+`(srfi 128)`: the static library `scheme_srfi_125`, whose module
+`scheme_srfi_125()` returns, and `srfi-125.so`. Tables of `eq?` and `eqv?`
+hash by identity and find keys again that the collector moved. Weak tables
+are ordinary ones; `hash-table` and `hash-table-copy` without a true second
+argument make immutable tables. SRFI 69 calls hash functions with one
+argument, as SRFI 125 does.
+
 ## Testing
 
 ```sh
