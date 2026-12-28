@@ -50,6 +50,14 @@ What a module allocates counts toward the limits of its instance, and it
 calls Scheme procedures without nesting in C. `tests/module_sample.c` is an
 example.
 
+`lib/srfi-180/` holds JSON as SRFI 180 describes it, the library
+`(srfi 180)`: the static library `scheme_srfi_180` for hosts, whose module
+`scheme_srfi_180()` returns, and `srfi-180.so` for the interpreter. It
+reads JSON without recursion, within the instance's limits on memory and
+steps and its own limits on nesting and characters. Numbers with a fraction
+or exponent read as inexact, others as exact; a number may have up to 4096
+characters.
+
 ## Testing
 
 ```sh
@@ -68,7 +76,8 @@ and `-DSCHEME_FUZZ=ON`.
 The code follows the LLVM style of clang-format, as set in `.clang-format`:
 
 ```sh
-clang-format -i include/*.h src/*.c src/*.h tests/*.c tests/*.h fuzz/*.c
+clang-format -i include/*.h src/*.c src/*.h tests/*.c tests/*.h fuzz/*.c \
+  lib/*/*.c lib/*/*.h
 ```
 
 ## Libraries

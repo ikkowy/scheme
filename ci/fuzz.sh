@@ -34,6 +34,7 @@ lexer | reader) options=(-dict="$source/fuzz/scheme.dict" -max_len=4096) ;;
 number) options=(-max_len=256) ;;
 eval) options=(-len_control=0 -max_len=4096) ;;
 api) options=(-len_control=0 -max_len=256) ;;
+json) options=(-dict="$source/fuzz/json.dict" -max_len=4096) ;;
 *)
   echo "unknown target: $target" >&2
   exit 64

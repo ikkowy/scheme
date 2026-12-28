@@ -47,6 +47,7 @@ add_custom_command(
         -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/prelude.scm
         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/prelude.c
         -DNAME=scheme__prelude
+        -DINCLUDE=builtins.h
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS src/prelude.scm cmake/embed.cmake
     COMMENT "Embedding the prelude"
@@ -91,6 +92,27 @@ add_executable(scheme src/main.c src/lineedit_libedit.c)
 target_link_libraries(scheme PRIVATE scheme_core edit ${CMAKE_DL_LIBS})
 
 # A module for the tests, built apart from the interpreter as modules are.
+# JSON as SRFI 180 describes it: a static library for hosts and the shared
+# object srfi-180.so for the command line.
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/srfi-180-source.c
+    COMMAND ${CMAKE_COMMAND}
+        -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/lib/srfi-180/srfi-180.scm
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/srfi-180-source.c
+        -DNAME=srfi_180_source
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS lib/srfi-180/srfi-180.scm cmake/embed.cmake
+    COMMENT "Embedding the Scheme code of SRFI 180"
+)
+set(SRFI_180_SOURCES lib/srfi-180/srfi-180.c
+    ${CMAKE_CURRENT_BINARY_DIR}/srfi-180-source.c)
+add_library(scheme_srfi_180 STATIC ${SRFI_180_SOURCES})
+target_include_directories(scheme_srfi_180 PUBLIC include lib/srfi-180)
+add_library(srfi-180 MODULE ${SRFI_180_SOURCES})
+target_include_directories(srfi-180 PRIVATE include lib/srfi-180)
+target_compile_definitions(srfi-180 PRIVATE SCHEME_MODULE_SHARED)
+set_target_properties(srfi-180 PROPERTIES PREFIX "")
+
 add_library(scheme_sample MODULE tests/module_sample.c)
 target_include_directories(scheme_sample PRIVATE include)
 set_target_properties(scheme_sample PROPERTIES PREFIX "")
@@ -185,14 +207,23 @@ set_tests_properties(program_module PROPERTIES
 add_executable(test_module tests/test_module.c tests/module_sample.c)
 target_link_libraries(test_module PRIVATE scheme_core)
 add_test(NAME module COMMAND test_module)
+add_executable(test_srfi_180 tests/test_srfi_180.c)
+target_link_libraries(test_srfi_180 PRIVATE scheme_core scheme_srfi_180)
+add_test(NAME srfi_180 COMMAND test_srfi_180)
+add_test(NAME program_srfi_180
+    COMMAND scheme --module $<TARGET_FILE:srfi-180>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs/srfi-180.scm)
+set_tests_properties(program_srfi_180 PROPERTIES
+    PASS_REGULAR_EXPRESSION "^\\[1,{\"a\":null}\\]\nok\n$")
 
 if(SCHEME_FUZZ)
-    foreach(target lexer reader number eval api)
+    foreach(target lexer reader number eval api json)
         add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
         target_link_libraries(fuzz_${target} PRIVATE scheme_core)
         target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
     endforeach()
     target_sources(fuzz_api PRIVATE tests/module_sample.c)
+    target_link_libraries(fuzz_json PRIVATE scheme_srfi_180)
 endif()
 
 find_package(Threads REQUIRED)
