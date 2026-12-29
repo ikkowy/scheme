@@ -218,6 +218,15 @@ bool scheme__gc_is_pinned(scheme_value v);
 /** The number of collections so far, each of which may move objects. */
 size_t scheme__gc_collections(const scheme_gc *gc);
 
+/**
+ * The number of major collections so far, the only ones that move objects
+ * that are old.
+ */
+size_t scheme__gc_major_collections(const scheme_gc *gc);
+
+/** Whether v is an object that survived collections and became old. */
+bool scheme__gc_is_old(scheme_value v);
+
 size_t scheme_gc_object_count(const scheme_gc *gc);
 size_t scheme_gc_allocated_bytes(const scheme_gc *gc);
 

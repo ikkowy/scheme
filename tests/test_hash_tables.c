@@ -325,6 +325,50 @@ static void test_moving_keys(scheme_instance *a) {
       SCHEME_RESULT_OK, "(2000 2000 #f 1000 gone 1999)\n");
 }
 
+/* Keys that became old move again at major collections. */
+static void test_old_keys(scheme_instance *a) {
+  CHECK_EVAL(
+      a,
+      "(define (all-found? t keys)"
+      "  (let loop ((l keys))"
+      "    (or (null? l) (and (eqv? (hash-table-ref/default t (car l) #f)"
+      "                             (caar l))"
+      "                       (loop (cdr l))))))"
+      "(define (make-keys from n) (let loop ((k from) (l '()))"
+      "  (if (< k (+ from n)) (loop (+ k 1) (cons (list k) l)) l)))"
+      "(define old-keys (make-keys 0 1000))"
+      "(define t (make-hash-table eq?))"
+      "(for-each (lambda (k) (hash-table-set! t k (car k))) old-keys)"
+      "(garbage 200000)"
+      "(define before (all-found? t old-keys))"
+      "(define young-keys (make-keys 1000 1000))"
+      "(for-each (lambda (k) (hash-table-set! t k (car k)) (garbage 5))"
+      "          young-keys)"
+      "(define live (let loop ((k 0) (l '()))"
+      "  (if (< k 3000) (loop (+ k 1) (cons (make-vector 2000 k) l)) l)))"
+      "(set! live #f)"
+      "(garbage 100000)"
+      "(list before (all-found? t old-keys) (all-found? t young-keys)"
+      "      (hash-table-size t)"
+      "      (hash-table-contains? t (list 1)))",
+      SCHEME_RESULT_OK, "(#t #t #t 2000 #f)\n");
+}
+
+/* Deleted keys are not kept alive, however often keys come and go. */
+static void test_churn(void) {
+  scheme_instance *a = with_tables(&(scheme_config){.memory_limit = 16 << 20},
+                                   "(import (scheme base) (srfi 125))");
+  CHECK_EVAL(a,
+             "(define t (make-hash-table eq?))"
+             "(let loop ((k 0)) (when (< k 300000)"
+             "  (let ((key (make-vector 8 k)))"
+             "    (hash-table-set! t key k) (hash-table-delete! t key))"
+             "  (loop (+ k 1))))"
+             "(hash-table-size t)",
+             SCHEME_RESULT_OK, "0\n");
+  scheme_instance_free(a);
+}
+
 static void test_srfi_69(void) {
   scheme_instance *a = with_tables(
       NULL, "(import (scheme base) (srfi 69))"
@@ -461,8 +505,10 @@ int main(void) {
   scheme_instance *a = with_tables(NULL, HELPERS);
   test_tables(a);
   test_moving_keys(a);
+  test_old_keys(a);
   scheme_instance_free(a);
   test_srfi_69();
+  test_churn();
   test_instance_limits();
   test_stress();
   return CHECK_DONE();

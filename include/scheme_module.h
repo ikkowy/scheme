@@ -29,7 +29,7 @@
 #include <stdint.h>
 
 #define SCHEME_MODULE_MAJOR 1
-#define SCHEME_MODULE_MINOR 0
+#define SCHEME_MODULE_MINOR 1
 
 /** The state of one call of a native procedure, or of a module's init. */
 typedef struct scheme_context scheme_context;
@@ -115,6 +115,13 @@ typedef struct {
    */
   void (*finalize)(void *native);
 } scheme_object_type;
+
+/** When the collector may change the identity hash of a value. */
+typedef enum {
+  SCHEME_HASH_STABLE, /* never */
+  SCHEME_HASH_MAJOR,  /* at the collections that major_moves() counts */
+  SCHEME_HASH_ANY     /* at any collection, until it survived a few */
+} scheme_hash_life;
 
 /** Outcome of reading a character from a port. */
 typedef enum {
@@ -402,6 +409,21 @@ typedef struct scheme_module_api {
    */
   scheme_handle (*module_state)(scheme_context *cx);
   void (*set_module_state)(scheme_context *cx, scheme_handle state);
+
+  /* Since version 1.1. */
+
+  /**
+   * Counts the collections that may move objects which survived others,
+   * fewer than moves() counts, so that a table of hashes that change only
+   * then need not look at them after the other collections.
+   */
+  uint64_t (*major_moves)(scheme_context *cx);
+  /**
+   * A hash agreeing with eq?, or eqv? if asked, as hash_eq() and
+   * hash_eqv() give it, and in *life when the collector may change it.
+   */
+  uint64_t (*identity_hash)(scheme_context *cx, scheme_handle h, bool eqv,
+                            scheme_hash_life *life);
 } scheme_module_api;
 
 /**
@@ -415,7 +437,7 @@ typedef struct scheme_module {
   /* The version of this header the module was built with. */
   int major;
   int minor;
-  /* For messages, such as "srfi-180"; UTF-8. */
+  /* For messages, such as "json"; UTF-8. */
   const char *name;
   /**
    * Prepares the module in an instance: defines its procedures and

@@ -19,19 +19,25 @@ static scheme_native_result give_hash(scheme_context *cx, uint64_t h) {
   return api->give(cx, api->make_integer(cx, (int64_t)(h & HASH_MASK)));
 }
 
+/* Codes of keys that only major collections move start here. */
+#define OLD_BASE (INT64_C(1) << 60)
+
 /*
- * (%identity-hash obj eqv?): a hash agreeing with eq?, or eqv? if asked,
- * or -1 minus it if the collector may change it by moving obj.
+ * (%identity-hash obj eqv?): a hash agreeing with eq?, or eqv? if asked;
+ * OLD_BASE plus it if major collections may change it by moving obj, or
+ * -1 minus it if any may.
  */
 static scheme_native_result identity_hash(scheme_context *cx, size_t argc,
                                           void *data) {
   (void)argc;
   (void)data;
-  bool stable;
-  uint64_t h = api->is_true(cx, 2) ? api->hash_eqv(cx, 1, &stable)
-                                   : api->hash_eq(cx, 1, &stable);
+  scheme_hash_life life;
+  uint64_t h = api->identity_hash(cx, 1, api->is_true(cx, 2), &life);
   int64_t n = (int64_t)(h & HASH_MASK);
-  return api->give(cx, api->make_integer(cx, stable ? n : -1 - n));
+  int64_t code = life == SCHEME_HASH_STABLE  ? n
+                 : life == SCHEME_HASH_MAJOR ? OLD_BASE + n
+                                             : -1 - n;
+  return api->give(cx, api->make_integer(cx, code));
 }
 
 /* (%moves): changes when the collector may have moved objects. */
@@ -39,6 +45,14 @@ static scheme_native_result moves(scheme_context *cx, size_t argc, void *data) {
   (void)argc;
   (void)data;
   return give_hash(cx, api->moves(cx));
+}
+
+/* (%major-moves): changes when the collector may have moved old objects. */
+static scheme_native_result major_moves(scheme_context *cx, size_t argc,
+                                        void *data) {
+  (void)argc;
+  (void)data;
+  return give_hash(cx, api->major_moves(cx));
 }
 
 /* (%equal-hash obj): a hash agreeing with equal?. */
@@ -64,9 +78,8 @@ static const struct {
   size_t min_args, max_args;
   scheme_native_fn *fn;
 } NATIVES[] = {
-    {"%identity-hash", 2, 2, identity_hash},
-    {"%moves", 0, 0, moves},
-    {"%equal-hash", 1, 1, equal_hash},
+    {"%identity-hash", 2, 2, identity_hash}, {"%moves", 0, 0, moves},
+    {"%major-moves", 0, 0, major_moves},     {"%equal-hash", 1, 1, equal_hash},
     {"%string-hash", 2, 2, string_hash},
 };
 

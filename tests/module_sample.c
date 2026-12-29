@@ -312,6 +312,28 @@ static scheme_native_result moves(scheme_context *cx, size_t argc, void *data) {
   return n != 0 ? api->give(cx, n) : SCHEME_NATIVE_STOP;
 }
 
+static scheme_native_result major_moves(scheme_context *cx, size_t argc,
+                                        void *data) {
+  (void)argc;
+  (void)data;
+  scheme_handle n =
+      api->make_integer(cx, (int64_t)(api->major_moves(cx) & 0x3fffffff));
+  return n != 0 ? api->give(cx, n) : SCHEME_NATIVE_STOP;
+}
+
+/* When the collector may change the identity hash of the argument. */
+static scheme_native_result life(scheme_context *cx, size_t argc, void *data) {
+  (void)argc;
+  (void)data;
+  static const char *const NAMES[] = {"stable", "major", "any"};
+  scheme_hash_life l;
+  bool stable;
+  uint64_t h = api->identity_hash(cx, 1, false, &l);
+  if (h != api->hash_eq(cx, 1, &stable) || stable != (l == SCHEME_HASH_STABLE))
+    return api->fail(cx, "disagrees with hash_eq", 0, NULL);
+  return api->give(cx, api->intern(cx, NAMES[l], strlen(NAMES[l])));
+}
+
 static scheme_native_result mistake(scheme_context *cx, size_t argc,
                                     void *data) {
   (void)argc;
@@ -446,6 +468,8 @@ static const struct {
     {"two-values", 2, 2, two_values},
     {"hash", 2, 2, hash},
     {"moves", 0, 0, moves},
+    {"major-moves", 0, 0, major_moves},
+    {"life", 1, 1, life},
     {"mistake", 0, 0, mistake},
     {"late-fail", 1, 1, late_fail},
     {"stop", 0, 0, stop},
@@ -462,7 +486,8 @@ static const char SOURCE[] =
     "  (import (scheme base) (native))"
     "  (export add reverse-string make-counter sample-map sample-fail"
     "          sample-error? box unbox box? read-word write-text spin"
-    "          sample-apply two-values hash moves mistake late-fail stop"
+    "          sample-apply two-values hash moves major-moves life mistake"
+    "          late-fail stop"
     "          allowed?"
     "          parse number-text byte-sum sample-equal? vector-fill twice)"
     "  (begin (define (twice x) (add x x))))";

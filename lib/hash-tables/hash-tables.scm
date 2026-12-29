@@ -337,13 +337,15 @@
           hash-table-equivalence-function hash-table-hash-function)
   (begin
     ;; Entries are vectors of a key, its value and its code: for tables of
-    ;; eq? and eqv?, the hash of the key's identity, below 0 if moving it
-    ;; changes it; for others, the hash. Buckets hold lists of entries, each
-    ;; where its code says, and a table holding unstable codes notes when
-    ;; they were right.
+    ;; eq? and eqv?, the hash of the key's identity, from old-base up if
+    ;; only major collections change it and below 0 if any may; for others,
+    ;; the hash. Buckets hold lists of entries, each where its code says.
+    ;; Young entries, whose codes are below 0, are also in a list, so that
+    ;; after minor collections only they are hashed again; the stamps note
+    ;; when the codes were right.
     (define-record-type <hash-table>
-      (%make-table kind equivalence hash buckets size mutable? unstable
-                   stamp)
+      (%make-table kind equivalence hash buckets size mutable? young old
+                   newcomers stamp major-stamp)
       hash-table?
       (kind table-kind)
       (equivalence hash-table-equivalence-function)
@@ -351,8 +353,13 @@
       (buckets table-buckets set-table-buckets!)
       (size hash-table-size set-table-size!)
       (mutable? hash-table-mutable? set-table-mutable!)
-      (unstable table-unstable set-table-unstable!)
-      (stamp table-stamp set-table-stamp!))
+      (young table-young set-table-young!)
+      (old table-old set-table-old!)
+      (newcomers table-newcomers set-table-newcomers!)
+      (stamp table-stamp set-table-stamp!)
+      (major-stamp table-major-stamp set-table-major-stamp!))
+
+    (define old-base (expt 2 60))
 
     (define (hash obj . bound) (default-hash obj))
     (define (hash-by-identity obj . bound) (default-hash obj))
@@ -417,35 +424,97 @@
             (vector-set! buckets k p)
             (loop next)))))
 
-    ;; Computes the codes again where they are, allocating nothing, so that
+    ;; Keeps the young entries of the list, by the codes they have.
+    (define (keep-young! table)
+      (let loop ((p (table-newcomers table)) (kept '()))
+        (if (null? p)
+            (set-table-newcomers! table kept)
+            (let ((next (cdr p)))
+              (when (< (vector-ref (car p) 2) 0)
+                (set-cdr! p kept)
+                (set! kept p))
+              (loop next kept)))))
+
+    ;; Computes all codes again where they are, allocating nothing, so that
     ;; no collection moves keys meanwhile.
     (define (rehash! table)
       (let retry ((tries 0))
         (let* ((moves (%moves))
+               (majors (%major-moves))
                (buckets (table-buckets table))
                (pairs (gather! buckets)))
-          (let loop ((p pairs) (unstable 0))
+          (let loop ((p pairs) (young 0) (old 0))
             (if (pair? p)
                 (let ((code (key-code table (vector-ref (car p) 0))))
                   (vector-set! (car p) 2 code)
-                  (loop (cdr p) (if (< code 0) (+ unstable 1) unstable)))
+                  (loop (cdr p) (if (< code 0) (+ young 1) young)
+                        (if (>= code old-base) (+ old 1) old)))
                 (begin
                   (spread! pairs buckets)
-                  (set-table-unstable! table unstable)
-                  (cond ((= moves (%moves)) (set-table-stamp! table moves))
+                  (set-table-young! table young)
+                  (set-table-old! table old)
+                  (keep-young! table)
+                  (cond ((= moves (%moves))
+                         (set-table-stamp! table moves)
+                         (set-table-major-stamp! table majors))
                         ((< tries 2) (retry (+ tries 1))))))))))
+
+    ;; Moves the pair of a young entry from where its code said to where
+    ;; it says now, after computing it again.
+    (define (rehash-young! table e)
+      (let* ((buckets (table-buckets table))
+             (k (index (vector-ref e 2) buckets)))
+        (let loop ((prev #f) (p (vector-ref buckets k)))
+          (if (eq? (car p) e)
+              (let ((code (key-code table (vector-ref e 0))))
+                (if prev
+                    (set-cdr! prev (cdr p))
+                    (vector-set! buckets k (cdr p)))
+                (vector-set! e 2 code)
+                (let ((k (index code buckets)))
+                  (set-cdr! p (vector-ref buckets k))
+                  (vector-set! buckets k p))
+                (unless (< code 0)
+                  (set-table-young! table (- (table-young table) 1))
+                  (when (>= code old-base)
+                    (set-table-old! table (+ (table-old table) 1)))))
+              (loop p (cdr p))))))
+
+    ;; Computes the codes of young entries again, for when only minor
+    ;; collections happened, allocating nothing.
+    (define (rehash-newcomers! table)
+      (let retry ((tries 0))
+        (let ((moves (%moves))
+              (majors (%major-moves))
+              (none-old? (= (table-old table) 0)))
+          (let loop ((p (table-newcomers table)))
+            (when (pair? p)
+              (when (< (vector-ref (car p) 2) 0)
+                (rehash-young! table (car p)))
+              (loop (cdr p))))
+          (keep-young! table)
+          (cond ((= moves (%moves))
+                 (set-table-stamp! table moves)
+                 (when none-old? (set-table-major-stamp! table majors)))
+                ((< tries 2) (retry (+ tries 1)))))))
 
     (define (find-entry table key)
       (let retry ((tries 0))
         (let* ((code (key-code table key))
                (moves (%moves))
+               (majors (%major-moves))
                (e (search table key code)))
           (cond (e e)
-                ((or (= (table-unstable table) 0)
-                     (= moves (table-stamp table)))
-                 #f)
-                ((< tries 3) (rehash! table) (retry (+ tries 1)))
-                (else (scan table key))))))
+                ((>= tries 3) (scan table key))
+                ((and (> (table-old table) 0)
+                      (not (= majors (table-major-stamp table))))
+                 (rehash! table)
+                 (retry (+ tries 1)))
+                ((and (> (table-young table) 0)
+                      (not (= moves (table-stamp table))))
+                 (rehash-newcomers! table)
+                 (retry (+ tries 1)))
+                (else #f)))))
 
     (define (grow! table)
       (let* ((old (table-buckets table))
@@ -456,16 +525,24 @@
     ;; Adds an entry for a key that has none.
     (define (insert! table key value)
       (let* ((code (key-code table key))
-             (moves (%moves)))
-        (when (and (< code 0) (= (table-unstable table) 0))
-          (set-table-stamp! table moves))
+             (identity? (not (eq? (table-kind table) 'general)))
+             (young? (and identity? (< code 0)))
+             (old? (and identity? (>= code old-base))))
+        ;; Stamps from before allocating, which may move the key.
+        (when (and young? (= (table-young table) 0))
+          (set-table-stamp! table (%moves)))
+        (when (and old? (= (table-old table) 0))
+          (set-table-major-stamp! table (%major-moves)))
         (let* ((e (vector key value code))
                (buckets (table-buckets table))
                (k (index code buckets)))
           (vector-set! buckets k (cons e (vector-ref buckets k)))
           (set-table-size! table (+ (hash-table-size table) 1))
-          (when (< code 0)
-            (set-table-unstable! table (+ (table-unstable table) 1)))
+          (when young?
+            (set-table-newcomers! table (cons e (table-newcomers table)))
+            (set-table-young! table (+ (table-young table) 1)))
+          (when old?
+            (set-table-old! table (+ (table-old table) 1)))
           (when (> (hash-table-size table) (* 2 (vector-length buckets)))
             (grow! table)))))
 
@@ -479,8 +556,18 @@
                      (set-cdr! prev (cdr p))
                      (vector-set! buckets k (cdr p)))
                  (set-table-size! table (- (hash-table-size table) 1))
-                 (when (< (vector-ref e 2) 0)
-                   (set-table-unstable! table (- (table-unstable table) 1))))
+                 (unless (eq? (table-kind table) 'general)
+                   (let ((code (vector-ref e 2)))
+                     (cond ((< code 0)
+                            ;; Off the list of newcomers when next kept, or
+                            ;; now if it was the last.
+                            (vector-set! e 2 0)
+                            (set-table-young! table (- (table-young table) 1))
+                            (when (= (table-young table) 0)
+                              (set-table-newcomers! table '())))
+                           ((>= code old-base)
+                            (set-table-old! table
+                                            (- (table-old table) 1)))))))
                 (else (loop p (cdr p)))))))
 
     (define (check-mutable table who)
@@ -512,7 +599,7 @@
         (unless hash
           (error "make-hash-table: no hash function for" equivalence))
         (%make-table kind equivalence hash (make-vector (capacity args) '())
-                     0 #t 0 0)))
+                     0 #t 0 0 '() 0 0)))
 
     (define (make-hash-table first . args)
       (cond ((comparator? first)
@@ -528,7 +615,7 @@
       (%make-table (table-kind table) (hash-table-equivalence-function table)
                    (hash-table-hash-function table)
                    (make-vector (vector-length (table-buckets table)) '())
-                   0 mutable? 0 0))
+                   0 mutable? 0 0 '() 0 0))
 
     (define (set-one! table key value)
       (let ((e (find-entry table key)))
@@ -638,7 +725,9 @@
       (check-mutable table "hash-table-clear!")
       (vector-fill! (table-buckets table) '())
       (set-table-size! table 0)
-      (set-table-unstable! table 0))
+      (set-table-young! table 0)
+      (set-table-old! table 0)
+      (set-table-newcomers! table '()))
 
     ;; Folds proc over the entries, the last bucket's first.
     (define (fold-entries proc seed table)

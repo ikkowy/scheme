@@ -1104,6 +1104,24 @@ static uint64_t api_moves(scheme_context *cx) {
   return scheme__gc_collections(cx->m->gc);
 }
 
+static uint64_t api_major_moves(scheme_context *cx) {
+  return scheme__gc_major_collections(cx->m->gc);
+}
+
+static uint64_t api_identity_hash(scheme_context *cx, scheme_handle h, bool eqv,
+                                  scheme_hash_life *life) {
+  scheme_value v;
+  bool stable;
+  uint64_t hash =
+      eqv ? api_hash_eqv(cx, h, &stable) : api_hash_eq(cx, h, &stable);
+  if (life != NULL) {
+    *life = SCHEME_HASH_STABLE;
+    if (!stable && get(cx, h, "identity_hash", &v))
+      *life = scheme__gc_is_old(v) ? SCHEME_HASH_MAJOR : SCHEME_HASH_ANY;
+  }
+  return hash;
+}
+
 static void absorb_string(hasher *h, scheme_value s, bool fold) {
   size_t n = scheme_string_length(s);
   absorb(h, TAG_STRING);
@@ -1593,6 +1611,8 @@ static const scheme_module_api API = {
     api_evaluate,
     api_module_state,
     api_set_module_state,
+    api_major_moves,
+    api_identity_hash,
 };
 
 /* Running native procedures. */

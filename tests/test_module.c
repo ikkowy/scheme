@@ -219,6 +219,21 @@ static void test_hashes(void) {
              "    (loop (+ k 1)))))"
              "  (> (moves) m))",
              SCHEME_RESULT_OK, "#t\n");
+  /* Young objects may move at any collection, old ones at major ones. */
+  CHECK_EVAL(a,
+             "(define young (list 1))"
+             "(define before (life young))"
+             "(define (churn n) (let loop ((k 0)) (if (< k n) (begin"
+             "  (make-vector 10 k) (loop (+ k 1))))))"
+             "(churn 300000)"
+             "(define m (major-moves))"
+             "(define keep '())"
+             "(let loop ((k 0)) (when (and (= m (major-moves)) (< k 4000))"
+             "  (set! keep (cons (make-vector 1000 k) keep)) (loop (+ k 1))))"
+             "(set! keep '())"
+             "(list (life 'sym) (life 5) (life (expt 2 100)) before"
+             "      (life young) (> (major-moves) m))",
+             SCHEME_RESULT_OK, "(stable stable any any major #t)\n");
   scheme_instance_free(a);
 }
 
@@ -301,7 +316,7 @@ static void test_adding(void) {
                                  init_raising};
   const scheme_module nameless = {SCHEME_MODULE_MAJOR, 0, NULL, init_failing};
   check_add(a, &newer, SCHEME_RESULT_ERROR,
-            "module newer: built for version 1.1 of the interface, not 1.0");
+            "module newer: built for version 1.2 of the interface, not 1.1");
   check_add(a, &other, SCHEME_RESULT_ERROR, "built for version 2.0");
   check_add(a, &nameless, SCHEME_RESULT_ERROR, "not a module");
   check_add(a, NULL, SCHEME_RESULT_ERROR, "not a module");

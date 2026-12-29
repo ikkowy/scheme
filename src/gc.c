@@ -126,6 +126,7 @@ struct scheme_gc {
   size_t copied_count;
 
   size_t collections; /* counts them all */
+  size_t major_collections;
   size_t stress;
   size_t stress_count;
   size_t stress_collections;
@@ -731,6 +732,8 @@ static void collect(scheme_gc *gc, bool major) {
   gc->collecting = true;
   gc->collections++;
   major = major || gc->remembered_lost;
+  if (major)
+    gc->major_collections++;
   assert(major || scheme__gc_check_barriers(gc));
   gc->major = major;
   /*
@@ -1190,6 +1193,14 @@ bool scheme__gc_set_library_path(scheme_gc *gc, const char *path) {
 }
 
 size_t scheme__gc_collections(const scheme_gc *gc) { return gc->collections; }
+
+size_t scheme__gc_major_collections(const scheme_gc *gc) {
+  return gc->major_collections;
+}
+
+bool scheme__gc_is_old(scheme_value v) {
+  return scheme__is_object(v) && scheme__object_of(v)->old;
+}
 
 bool scheme__gc_is_pinned(scheme_value v) {
   return scheme__is_object(v) && (scheme__object_of(v)->gc & FLAG_PINNED);
