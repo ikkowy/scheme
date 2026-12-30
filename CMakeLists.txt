@@ -25,6 +25,8 @@ endif()
 option(SCHEME_FUZZ "Build the fuzz targets" OFF)
 if(SCHEME_FUZZ)
     add_compile_options(-fsanitize=fuzzer-no-link)
+    # A debug build without optimization runs a third as many inputs.
+    add_compile_options($<$<CONFIG:Debug>:-O1>)
 endif()
 
 set(SCHEME_BUILTINS
@@ -53,7 +55,7 @@ add_custom_command(
     COMMENT "Embedding the prelude"
 )
 
-add_library(scheme_core STATIC
+set(SCHEME_CORE_SOURCES
     ${SCHEME_BUILTINS}
     ${CMAKE_CURRENT_BINARY_DIR}/prelude.c
     src/arith.c
@@ -85,6 +87,7 @@ add_library(scheme_core STATIC
     src/vector.c
     src/vm.c
 )
+add_library(scheme_core STATIC ${SCHEME_CORE_SOURCES})
 target_include_directories(scheme_core PUBLIC include src)
 target_link_libraries(scheme_core PRIVATE m tommath unistring)
 
@@ -234,9 +237,23 @@ set_tests_properties(program_json PROPERTIES
     PASS_REGULAR_EXPRESSION "^\\[1,{\"a\":null}\\]\nok\n$")
 
 if(SCHEME_FUZZ)
+    # Targets that only roll dice with their input gain nothing from the
+    # comparisons libFuzzer traces, which take most of their time: the core
+    # without that tracing serves them.
+    add_library(scheme_core_dice STATIC ${SCHEME_CORE_SOURCES})
+    target_include_directories(scheme_core_dice PUBLIC include src)
+    target_link_libraries(scheme_core_dice PRIVATE m tommath unistring)
+    target_compile_options(scheme_core_dice PRIVATE
+        -fno-sanitize-coverage=trace-cmp)
     foreach(target lexer reader number eval api json hash)
         add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
-        target_link_libraries(fuzz_${target} PRIVATE scheme_core)
+        if(target MATCHES "^(eval|api|hash)$")
+            target_link_libraries(fuzz_${target} PRIVATE scheme_core_dice)
+            target_compile_options(fuzz_${target} PRIVATE
+                -fno-sanitize-coverage=trace-cmp)
+        else()
+            target_link_libraries(fuzz_${target} PRIVATE scheme_core)
+        endif()
         target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
     endforeach()
     target_sources(fuzz_api PRIVATE tests/module_sample.c)
